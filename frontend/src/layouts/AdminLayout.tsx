@@ -21,6 +21,7 @@ export default function AdminLayout(): React.ReactElement {
     { to: "/admin/drivers", label: "Drivers" },
     { to: "/admin/users", label: "Users" },
     { to: "/admin/bookings", label: "Bookings" },
+    { to: "/admin/operations", label: "SOS & Payouts" },
   ];
 
   return (
@@ -63,6 +64,23 @@ export default function AdminLayout(): React.ReactElement {
                 Logout
               </button>
             </div>
+          </div>
+
+          {/* Mobile quick navigation strip */}
+          <div className="flex md:hidden items-center gap-1 overflow-x-auto pb-2.5 -mx-1 px-1">
+            {links.map((link) => (
+              <Link
+                key={link.to}
+                to={link.to}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${
+                  location.pathname === link.to
+                    ? "bg-purple-50 text-purple-600 dark:bg-purple-900/30 dark:text-purple-400"
+                    : "text-gray-600 dark:text-gray-300"
+                }`}
+              >
+                {link.label}
+              </Link>
+            ))}
           </div>
         </div>
       </nav>

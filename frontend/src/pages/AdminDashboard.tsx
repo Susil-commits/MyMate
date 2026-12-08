@@ -190,7 +190,14 @@ export default function AdminDashboard() {
             Real-time platform metrics, weekly revenue aggregation, and driver KYC queue.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <Link
+            to="/admin/operations"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 transition-colors"
+          >
+            <HiExclamation className="w-4 h-4 text-red-600" />
+            SOS & Payouts Desk →
+          </Link>
           <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-green-50 text-green-700 border border-green-200">
             <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
             Backend Sync Active

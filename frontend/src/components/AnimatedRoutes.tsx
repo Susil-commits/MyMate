@@ -31,6 +31,7 @@ const AdminDashboard = lazyWithRetry(() => import("../pages/AdminDashboard"));
 const AdminDriversPage = lazyWithRetry(() => import("../pages/AdminDriversPage"));
 const AdminUsersPage = lazyWithRetry(() => import("../pages/AdminUsersPage"));
 const AdminBookingsPage = lazyWithRetry(() => import("../pages/AdminBookingsPage"));
+const AdminOperationsPage = lazyWithRetry(() => import("../pages/AdminOperationsPage"));
 const ForgotPasswordPage = lazyWithRetry(() => import("../pages/ForgotPasswordPage"));
 const ResetPasswordPage = lazyWithRetry(() => import("../pages/ResetPasswordPage"));
 const VerifyEmailPage = lazyWithRetry(() => import("../pages/VerifyEmailPage"));
@@ -128,6 +129,7 @@ export default function AnimatedRoutes() {
             <Route path="/admin/drivers" element={<PageWrapper><AdminDriversPage /></PageWrapper>} />
             <Route path="/admin/users" element={<PageWrapper><AdminUsersPage /></PageWrapper>} />
             <Route path="/admin/bookings" element={<PageWrapper><AdminBookingsPage /></PageWrapper>} />
+            <Route path="/admin/operations" element={<PageWrapper><AdminOperationsPage /></PageWrapper>} />
           </Route>
         </Route>
 
