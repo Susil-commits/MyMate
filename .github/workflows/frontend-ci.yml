@@ -35,6 +35,12 @@ jobs:
       - name: Install Frontend Dependencies
         run: npm ci
 
+      - name: TypeScript Type Check
+        run: npx tsc --noEmit
+
+      - name: Run ESLint
+        run: npm run lint
+
       - name: Run Vite Build
         run: npm run build
         env:
