@@ -69,6 +69,14 @@ func GeoAddDriver(ctx context.Context, key string, lng, lat float64, driverID st
 	}).Err()
 }
 
+// GeoRemoveDriver removes an offline or disconnected driver from the Redis GEO spatial set
+func GeoRemoveDriver(ctx context.Context, key string, driverID string) error {
+	if RedisClient == nil || driverID == "" {
+		return nil
+	}
+	return RedisClient.ZRem(ctx, key, driverID).Err()
+}
+
 // GeoSearchNearbyDrivers finds drivers within radiusKm using Redis GEORadius
 func GeoSearchNearbyDrivers(ctx context.Context, key string, userLng, userLat, radiusKm float64, count int) ([]redis.GeoLocation, error) {
 	if RedisClient == nil {

@@ -92,7 +92,10 @@ func InitSocket() *socketio.Server {
 			if err == nil {
 				s.SetContext(claims)
 				s.Join(claims.ID)
-				log.Printf("[Socket] Client connected: %s, UserID: %s", s.ID(), claims.ID)
+				if claims.Role == "admin" {
+					s.Join("admin_incidents")
+				}
+				log.Printf("[Socket] Client connected: %s, UserID: %s, Role: %s", s.ID(), claims.ID, claims.Role)
 				return nil
 			}
 		}
@@ -236,6 +239,15 @@ func InitSocket() *socketio.Server {
 
 	server.OnDisconnect("/", func(s socketio.Conn, reason string) {
 		telemetry.ActiveWebSockets.Dec()
+		if ctxVal := s.Context(); ctxVal != nil {
+			if claims, ok := ctxVal.(*utils.JWTClaims); ok && claims.Role == "driver" && config.RedisClient != nil {
+				go func(driverID string) {
+					ctxGeo, cancelGeo := context.WithTimeout(context.Background(), 2*time.Second)
+					defer cancelGeo()
+					_ = config.GeoRemoveDriver(ctxGeo, "drivers:active", driverID)
+				}(claims.ID)
+			}
+		}
 		log.Printf("[Socket] Disconnected: %s (%s)", s.ID(), reason)
 	})
 

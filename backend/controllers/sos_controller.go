@@ -52,7 +52,7 @@ func TriggerEmergencySOS(c *gin.Context) {
 
 	userID, _ := c.Get("userId")
 	userOID, _ := userID.(bson.ObjectID)
-	role, _ := c.Get("role")
+	role, _ := c.Get("userRole")
 	roleStr, _ := role.(string)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)

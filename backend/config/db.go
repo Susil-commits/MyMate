@@ -194,5 +194,58 @@ func initIndexes(db *mongo.Database) {
 		},
 	})
 
+	// 11. Corporate Organizations Indexes
+	_, _ = db.Collection("organizations").Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{
+			Keys:    bson.D{{Key: "gstin", Value: 1}},
+			Options: options.Index().SetUnique(true).SetSparse(true),
+		},
+		{
+			Keys: bson.D{{Key: "adminUser", Value: 1}, {Key: "isActive", Value: 1}},
+		},
+		{
+			Keys: bson.D{{Key: "members", Value: 1}, {Key: "isActive", Value: 1}},
+		},
+	})
+
+	// 12. Chauffeur Shifts Indexes (Optimizes atomic conflict detection and org roster listing)
+	_, _ = db.Collection("shifts").Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{
+			Keys: bson.D{
+				{Key: "driverId", Value: 1},
+				{Key: "status", Value: 1},
+				{Key: "startDate", Value: 1},
+				{Key: "endDate", Value: 1},
+			},
+		},
+		{
+			Keys: bson.D{{Key: "organizationId", Value: 1}, {Key: "createdAt", Value: -1}},
+		},
+	})
+
+	// 13. Driver Payouts Indexes
+	_, _ = db.Collection("payouts").Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{
+			Keys:    bson.D{{Key: "referenceId", Value: 1}},
+			Options: options.Index().SetUnique(true),
+		},
+		{
+			Keys: bson.D{{Key: "driverId", Value: 1}, {Key: "createdAt", Value: -1}},
+		},
+		{
+			Keys: bson.D{{Key: "status", Value: 1}, {Key: "createdAt", Value: -1}},
+		},
+	})
+
+	// 14. Emergency SOS Incidents Indexes
+	_, _ = db.Collection("incidents").Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{
+			Keys: bson.D{{Key: "bookingId", Value: 1}, {Key: "createdAt", Value: -1}},
+		},
+		{
+			Keys: bson.D{{Key: "status", Value: 1}, {Key: "createdAt", Value: -1}},
+		},
+	})
+
 	log.Println("[MongoDB] Indexes initialized.")
 }
