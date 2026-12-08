@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"time"
@@ -36,8 +37,15 @@ func StructuredLogger() gin.HandlerFunc {
 		}
 
 		var userID string
-		if uid, exists := c.Get("userId"); exists {
-			userID = uid.(string)
+		if uid, exists := c.Get("userId"); exists && uid != nil {
+			switch v := uid.(type) {
+			case string:
+				userID = v
+			case interface{ Hex() string }:
+				userID = v.Hex()
+			case fmt.Stringer:
+				userID = v.String()
+			}
 		}
 
 		attrs := []slog.Attr{

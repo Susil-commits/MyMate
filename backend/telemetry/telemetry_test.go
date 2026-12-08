@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	dto "github.com/prometheus/client_model/go"
+	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"mymate-backend/telemetry"
 )
@@ -202,6 +203,41 @@ func TestPrometheusMiddleware_SkipsScrapeEndpoint(t *testing.T) {
 	_ = metricCounter.Write(&m)
 	if m.Counter != nil && m.Counter.GetValue() > 0 {
 		t.Errorf("Expected /metrics request to be skipped by Prometheus middleware, but got counter value %v", m.Counter.GetValue())
+	}
+}
+
+func TestStructuredLogger_ObjectIDUserIdNoPanic(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	logBuffer := new(bytes.Buffer)
+	originalLogger := telemetry.Logger
+	telemetry.Logger = slog.New(slog.NewJSONHandler(logBuffer, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	defer func() { telemetry.Logger = originalLogger }()
+
+	oid := bson.NewObjectID()
+	r := gin.New()
+	r.Use(telemetry.StructuredLogger())
+	r.GET("/api/v1/protected-probe", func(c *gin.Context) {
+		// Replicate Protect() middleware setting bson.ObjectID as userId
+		c.Set("userId", oid)
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/protected-probe", nil)
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("Expected 200 OK, got %d", w.Code)
+	}
+
+	var logRecord map[string]interface{}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(logBuffer.String())), &logRecord); err != nil {
+		t.Fatalf("Failed to decode JSON log: %v", err)
+	}
+
+	if logRecord["userId"] != oid.Hex() {
+		t.Errorf("Expected userId %q, got %v", oid.Hex(), logRecord["userId"])
 	}
 }
 

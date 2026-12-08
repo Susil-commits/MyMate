@@ -61,9 +61,8 @@ func main() {
 	}
 
 	r := gin.New()
-	r.Use(gin.Logger())
 
-	// Mount all routes, middleware, and handlers
+	// Mount all routes, structured logger, telemetry, and handlers
 	routes.SetupRoutes(r)
 
 	port := cfg.Port
