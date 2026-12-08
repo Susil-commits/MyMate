@@ -4,8 +4,6 @@ import (
 	"context"
 	"math"
 	"net/http"
-	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -282,20 +280,27 @@ func GetNearbyDriversRadar(c *gin.Context) {
 		}
 	}
 
-	// 2. Fallback to MongoDB if Redis GEO yielded no results (e.g. initial boot or offline pool)
+	// 2. Fallback to MongoDB 2dsphere index if Redis GEO yielded no results (e.g. initial boot or offline pool)
 	if len(radarDrivers) == 0 {
 		source = "mongodb_geo"
 		filter := bson.M{
-			"kycStatus":            "approved",
-			"isActive":             true,
-			"deletedAt":            nil,
-			"location.coordinates": bson.M{"$exists": true, "$ne": nil},
+			"kycStatus": "approved",
+			"isActive":  true,
+			"deletedAt": nil,
+			"location": bson.M{
+				"$geoWithin": bson.M{
+					"$centerSphere": bson.A{
+						bson.A{userLng, userLat},
+						radiusKm / 6378.1,
+					},
+				},
+			},
 		}
 		if vehicleFilter != "" {
 			filter["vehicleTypes"] = vehicleFilter
 		}
 
-		cursor, err := config.DB.Collection("drivers").Find(ctx, filter, options.Find().SetLimit(100))
+		cursor, err := config.DB.Collection("drivers").Find(ctx, filter, options.Find().SetLimit(int64(limit*2)))
 		if err == nil {
 			var docs []models.Driver
 			_ = cursor.All(ctx, &docs)
@@ -544,32 +549,30 @@ func UpdateDriverProfile(c *gin.Context) {
 		}
 	}
 
-	// Avatar upload
-	if file, err := c.FormFile("avatar"); err == nil && file != nil {
-		_ = os.MkdirAll("uploads/mymate/avatars", 0755)
-		filename := filepath.Join("uploads/mymate/avatars", driver.ID.Hex()+"-"+file.Filename)
-		if saveErr := c.SaveUploadedFile(file, filename); saveErr == nil {
-			driver.Avatar = models.ImageRef{
-				URL: "/" + filepath.ToSlash(filename),
-			}
-			updateDoc["avatar"] = driver.Avatar
-		}
+	// Avatar upload (sanitized + extension & 5MB bounds)
+	if url, publicID, status, upErr := utils.SaveValidatedUpload(
+		c, "avatar", "uploads/mymate/avatars", driver.ID.Hex(), utils.DefaultImageExtensions, 5*1024*1024,
+	); upErr != nil {
+		c.JSON(status, gin.H{"message": upErr.Error()})
+		return
+	} else if url != "" {
+		driver.Avatar = models.ImageRef{URL: url, PublicID: publicID}
+		updateDoc["avatar"] = driver.Avatar
 	}
 
-	// License Image upload
-	if file, err := c.FormFile("licenseImage"); err == nil && file != nil {
-		_ = os.MkdirAll("uploads/mymate/licenses", 0755)
-		filename := filepath.Join("uploads/mymate/licenses", driver.ID.Hex()+"-"+file.Filename)
-		if saveErr := c.SaveUploadedFile(file, filename); saveErr == nil {
-			driver.LicenseImage = models.ImageRef{
-				URL: "/" + filepath.ToSlash(filename),
-			}
-			updateDoc["licenseImage"] = driver.LicenseImage
+	// License Image upload (sanitized + extension & 5MB bounds)
+	if url, publicID, status, upErr := utils.SaveValidatedUpload(
+		c, "licenseImage", "uploads/mymate/licenses", driver.ID.Hex(), utils.DefaultDocumentExtensions, 5*1024*1024,
+	); upErr != nil {
+		c.JSON(status, gin.H{"message": upErr.Error()})
+		return
+	} else if url != "" {
+		driver.LicenseImage = models.ImageRef{URL: url, PublicID: publicID}
+		updateDoc["licenseImage"] = driver.LicenseImage
 
-			if c.PostForm("resubmitKyc") == "true" {
-				updateDoc["kycStatus"] = "pending"
-				driver.KycStatus = "pending"
-			}
+		if c.PostForm("resubmitKyc") == "true" {
+			updateDoc["kycStatus"] = "pending"
+			driver.KycStatus = "pending"
 		}
 	}
 
@@ -583,6 +586,11 @@ func UpdateDriverProfile(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to update profile", "error": err.Error()})
 		return
+	}
+
+	// Keep Redis active spatial pool consistent with availability state
+	if availability != "" && availability != "available" && config.RedisClient != nil {
+		_ = config.GeoRemoveDriver(ctx, "drivers:active", driver.ID.Hex())
 	}
 
 	middleware.ClearCachePrefix("drivers")

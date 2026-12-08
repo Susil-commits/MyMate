@@ -3,8 +3,6 @@ package controllers
 import (
 	"context"
 	"net/http"
-	"os"
-	"path/filepath"
 	"time"
 
 	"mymate-backend/config"
@@ -39,15 +37,15 @@ func UpdateUserProfile(c *gin.Context) {
 	locality := c.PostForm("locality")
 
 	avatar := user.Avatar
-	file, err := c.FormFile("avatar")
-	if err == nil && file != nil {
-		_ = os.MkdirAll("uploads/mymate/avatars", 0755)
-		filename := filepath.Join("uploads/mymate/avatars", user.ID.Hex()+"-"+file.Filename)
-		if saveErr := c.SaveUploadedFile(file, filename); saveErr == nil {
-			avatar = models.ImageRef{
-				URL:      "/" + filepath.ToSlash(filename),
-				PublicID: "",
-			}
+	if url, publicID, status, upErr := utils.SaveValidatedUpload(
+		c, "avatar", "uploads/mymate/avatars", user.ID.Hex(), utils.DefaultImageExtensions, 5*1024*1024,
+	); upErr != nil {
+		c.JSON(status, gin.H{"message": upErr.Error()})
+		return
+	} else if url != "" {
+		avatar = models.ImageRef{
+			URL:      url,
+			PublicID: publicID,
 		}
 	}
 
@@ -74,7 +72,7 @@ func UpdateUserProfile(c *gin.Context) {
 		user.Avatar = avatar
 	}
 
-	_, err = config.DB.Collection("users").UpdateOne(ctx,
+	_, err := config.DB.Collection("users").UpdateOne(ctx,
 		bson.D{{Key: "_id", Value: user.ID}},
 		bson.D{{Key: "$set", Value: updateDoc}},
 	)

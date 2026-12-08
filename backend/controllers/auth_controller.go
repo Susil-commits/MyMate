@@ -2,10 +2,7 @@ package controllers
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -333,26 +330,15 @@ func CompleteDriverProfile(c *gin.Context) {
 	}
 
 	licenseImg := driver.LicenseImage
-	file, err := c.FormFile("licenseImage")
-	if err == nil && file != nil {
-		ext := strings.ToLower(filepath.Ext(file.Filename))
-		if ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".webp" && ext != ".pdf" {
-			c.JSON(http.StatusBadRequest, gin.H{"message": "Only JPG, PNG, WEBP, or PDF license files are allowed"})
-			return
-		}
-		if file.Size > 5*1024*1024 {
-			c.JSON(http.StatusBadRequest, gin.H{"message": "License image exceeds maximum 5MB size limit"})
-			return
-		}
-		_ = os.MkdirAll("uploads/mymate/licenses", 0755)
-		// Sanitize filename to eliminate path traversal and collision risks
-		safeFilename := fmt.Sprintf("%s-%d%s", driver.ID.Hex(), time.Now().UnixNano(), ext)
-		targetPath := filepath.Join("uploads/mymate/licenses", safeFilename)
-		if saveErr := c.SaveUploadedFile(file, targetPath); saveErr == nil {
-			licenseImg = models.ImageRef{
-				URL:      "/" + filepath.ToSlash(targetPath),
-				PublicID: safeFilename,
-			}
+	if url, publicID, status, upErr := utils.SaveValidatedUpload(
+		c, "licenseImage", "uploads/mymate/licenses", driver.ID.Hex(), utils.DefaultDocumentExtensions, 5*1024*1024,
+	); upErr != nil {
+		c.JSON(status, gin.H{"message": upErr.Error()})
+		return
+	} else if url != "" {
+		licenseImg = models.ImageRef{
+			URL:      url,
+			PublicID: publicID,
 		}
 	}
 
@@ -378,7 +364,7 @@ func CompleteDriverProfile(c *gin.Context) {
 		}},
 	}
 
-	_, err = config.DB.Collection("drivers").UpdateOne(ctx, bson.D{{Key: "_id", Value: driver.ID}}, update)
+	_, err := config.DB.Collection("drivers").UpdateOne(ctx, bson.D{{Key: "_id", Value: driver.ID}}, update)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to update driver profile"})
 		return
