@@ -1,32 +1,19 @@
 import { useState, FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { HiArrowLeft, HiMail, HiLockClosed } from "react-icons/hi";
-import { FaUserTie } from "react-icons/fa";
+import { HiMail } from "react-icons/hi";
 import PasswordField from "../components/PasswordField";
+import AuthShell from "../components/AuthShell";
 import toast from "react-hot-toast";
-
-const authParticles = Array.from({ length: 15 }, () => ({
-  left: `${Math.random() * 100}%`,
-  top: `${Math.random() * 100}%`,
-  size: `${Math.random() * 6 + 2}px`,
-  delay: `${Math.random() * 8}s`,
-  duration: `${Math.random() * 6 + 5}s`,
-}));
-
-const particleColors = [
-  "#059669", "#10b981", "#14b8a6", "#0d9488", "#06b6d4",
-  "#22c55e", "#34d399", "#2dd4bf", "#0ea5e9", "#facc15",
-  "#a3e635", "#5eead4", "#059669", "#10b981", "#14b8a6",
-];
 
 export default function DriverLoginPage() {
   const [form, setForm] = useState({ email: "", password: "" });
   const [submitting, setSubmitting] = useState(false);
-  const { login } = useAuth();
+  const { login, verify2FA } = useAuth();
   const navigate = useNavigate();
 
-  const [step, setStep] = useState(1);
+  const [step, setStep] = useState<1 | 2>(1);
+  const [challengeToken, setChallengeToken] = useState("");
   const [loginEmail, setLoginEmail] = useState("");
   const [twoFactorToken, setTwoFactorToken] = useState("");
 
@@ -35,16 +22,17 @@ export default function DriverLoginPage() {
     setSubmitting(true);
     try {
       const result = await login("/auth/driver/login", form);
-      if (result && result.requires2FA) {
+      if ("requires2FA" in result && result.requires2FA) {
         setLoginEmail(result.email);
+        setChallengeToken(result.challengeToken || "");
         setStep(2);
-        toast("Please enter your 2FA code", { icon: "🔒" });
+        toast("Enter your 2FA code", { icon: "🔒" });
       } else {
-        toast.success("Welcome back, driver!");
+        toast.success("Signed in to Driver Partner Console");
         navigate("/driver/dashboard");
       }
     } catch (err: any) {
-      toast.error(err.response?.data?.message || "Login failed");
+      toast.error(err.response?.data?.message || "Invalid credentials");
     } finally {
       setSubmitting(false);
     }
@@ -52,14 +40,19 @@ export default function DriverLoginPage() {
 
   const onVerify2FA = async (e: FormEvent) => {
     e.preventDefault();
-    if (!twoFactorToken || twoFactorToken.length < 6) {
-      toast.error("Please enter a valid 2FA code");
+    if (!twoFactorToken || twoFactorToken.trim().length < 6) {
+      toast.error("Please enter a valid 6-digit 2FA code");
       return;
     }
     setSubmitting(true);
     try {
-      await login("/2fa/verify-login", { email: loginEmail, token: twoFactorToken, role: "driver" });
-      toast.success("Welcome back, driver!");
+      await verify2FA("/2fa/verify-login", {
+        challengeToken,
+        email: loginEmail,
+        token: twoFactorToken.trim(),
+        role: "driver",
+      });
+      toast.success("Signed in successfully");
       navigate("/driver/dashboard");
     } catch (err: any) {
       toast.error(err.response?.data?.message || "Verification failed");
@@ -69,129 +62,119 @@ export default function DriverLoginPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center relative overflow-hidden bg-white">
-      <div
-        className="absolute inset-0 opacity-[0.02]"
-        style={{
-          backgroundImage: "radial-gradient(circle, #059669 1px, transparent 1px)",
-          backgroundSize: "36px 36px",
-        }}
-      />
-      <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        {authParticles.map((p, i) => (
-          <div
-            key={i}
-            className="hero-particle"
-            style={{
-              left: p.left,
-              top: p.top,
-              width: p.size,
-              height: p.size,
-              animationDelay: p.delay,
-              animationDuration: p.duration,
-              background: particleColors[i % particleColors.length],
-              opacity: 0.4,
-            }}
-          />
-        ))}
-        <div className="absolute -top-40 -right-40 w-[500px] h-[500px] rounded-full bg-green-500/[0.025] blur-3xl" />
-        <div className="absolute -bottom-40 -left-40 w-[500px] h-[500px] rounded-full bg-teal-500/[0.025] blur-3xl" />
-      </div>
-
-      <div className="relative w-full max-w-md px-4 z-10 animate-fade-up">
-        <Link
-          to="/"
-          className="inline-flex items-center gap-1.5 text-sm text-gray-400 hover:text-gray-700 transition-colors mb-8 group"
-        >
-          <HiArrowLeft className="w-4 h-4 group-hover:-translate-x-0.5 transition-transform" /> Back to home
-        </Link>
-
-        <div className="bg-white rounded-3xl shadow-xl shadow-black/[0.04] border border-gray-100 p-8">
-          <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-green-500 to-teal-600 flex items-center justify-center mb-6 shadow-lg shadow-green-500/15">
-            {step === 1 ? <FaUserTie className="text-white text-lg" /> : <HiLockClosed className="text-white text-lg" />}
-          </div>
-          <h1 className="text-2xl font-extrabold text-gray-900 mb-1">{step === 1 ? "Driver Sign In" : "Two-Factor Auth"}</h1>
-          <p className="text-gray-500 text-sm mb-8">{step === 1 ? "Manage your bookings and profile." : "Enter the code from your authenticator app."}</p>
-
-          {step === 1 ? (
-            <form onSubmit={handleSubmit} className="space-y-5">
-              <div>
-                <label htmlFor="email" className="block text-sm font-semibold text-gray-700 mb-1.5">Email</label>
-                <div className="relative">
-                  <HiMail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4.5 h-4.5 text-gray-400" />
-                  <input
-                    id="email"
-                    type="email"
-                    required
-                    value={form.email}
-                    onChange={(e) => setForm({ ...form, email: e.target.value })}
-                    placeholder="your@email.com"
-                    className="w-full pl-10 pr-4 py-3 bg-gray-50 border border-gray-200 rounded-xl text-gray-900 placeholder:text-gray-400 focus:ring-2 focus:ring-green-500/20 focus:border-green-500 outline-none transition-all duration-200"
-                  />
-                </div>
-              </div>
-              <PasswordField
-                id="password"
-                label="Password"
+    <AuthShell
+      badge="Chauffeur Partner Portal"
+      title={step === 1 ? "Driver Partner Sign In" : "Two-Factor Verification"}
+      subtitle={
+        step === 1
+          ? "Manage trip requests, toggle dispatch radar availability, and withdraw UPI payouts."
+          : `Enter the 6-digit code for ${loginEmail}.`
+      }
+      accent="emerald"
+      asideTitle="Keep 90% of every completed trip with instant ledger settlement."
+      asideBody="Once a rider finishes their trip, your escrowed share moves straight into your payout-ready MyMate wallet."
+      highlights={[
+        { label: "Live Dispatch Radar", detail: "Toggle availability anytime from your dashboard" },
+        { label: "OTP-Verified Handshake", detail: "Zero trip disputes with start-PIN verification" },
+        { label: "Direct UPI & Bank Payouts", detail: "Fast withdrawals with clear fee ledgers" },
+      ]}
+      footer={
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <span>
+            New partner?{" "}
+            <Link to="/driver/register" className="text-emerald-600 dark:text-emerald-400 font-semibold hover:underline">
+              Apply to drive
+            </Link>
+          </span>
+          <Link to="/user/login" className="text-slate-600 dark:text-slate-300 font-medium hover:underline">
+            Customer Sign In →
+          </Link>
+        </div>
+      }
+    >
+      {step === 1 ? (
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label htmlFor="email" className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+              Email Address
+            </label>
+            <div className="relative">
+              <HiMail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <input
+                id="email"
+                type="email"
                 required
-                value={form.password}
-                onChange={(e) => setForm({ ...form, password: e.target.value })}
-                placeholder="••••••••"
-                leftIcon={<HiLockClosed className="w-4.5 h-4.5 text-gray-400" />}
-                accentColor="green"
+                value={form.email}
+                onChange={(e) => setForm({ ...form, email: e.target.value })}
+                placeholder="partner@mymate.in"
+                className="w-full pl-10 pr-4 py-2.5 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none"
               />
-              <button
-                type="submit"
-                disabled={submitting}
-                className="w-full py-3.5 bg-gradient-to-r from-green-600 to-teal-600 text-white rounded-xl font-semibold hover:shadow-xl hover:shadow-green-600/20 disabled:opacity-50 transition-all duration-300 hover:-translate-y-0.5"
-              >
-                {submitting ? "Signing in..." : "Sign In"}
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={onVerify2FA} className="space-y-5">
-              <div>
-                <label htmlFor="token" className="block text-sm font-semibold text-gray-700 mb-1.5">Authentication Code</label>
-                <div className="relative">
-                  <HiLockClosed className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4.5 h-4.5 text-gray-400" />
-                  <input 
-                    id="token"
-                    type="text" 
-                    value={twoFactorToken}
-                    onChange={(e) => setTwoFactorToken(e.target.value)}
-                    placeholder="000000" 
-                    maxLength={6}
-                    className="w-full pl-10 pr-4 py-3 bg-gray-50 border border-gray-200 focus:ring-green-500/20 focus:border-green-500 rounded-xl text-gray-900 placeholder:text-gray-400 focus:ring-2 outline-none transition-all duration-200 text-center tracking-[0.5em] text-lg font-bold"
-                  />
-                </div>
-              </div>
-              <button type="submit" disabled={submitting} className="w-full py-3.5 bg-gradient-to-r from-green-600 to-teal-600 text-white rounded-xl font-semibold hover:shadow-xl hover:shadow-green-600/20 disabled:opacity-50 transition-all duration-300 hover:-translate-y-0.5">
-                {submitting ? "Verifying..." : "Verify Code"}
-              </button>
-              <button type="button" onClick={() => setStep(1)} className="w-full py-2 text-gray-500 hover:text-gray-700 text-sm font-medium transition-colors">
-                Back to Login
-              </button>
-            </form>
-          )}
+            </div>
+          </div>
 
-          <p className="mt-6 text-center text-sm text-gray-500">
-            <Link to="/forgot-password" className="text-green-600 hover:text-green-700 font-semibold transition-colors">
+          <PasswordField
+            id="password"
+            label="Password"
+            required
+            value={form.password}
+            onChange={(e) => setForm({ ...form, password: e.target.value })}
+            placeholder="••••••••"
+            accentColor="green"
+          />
+
+          <div className="flex justify-end">
+            <Link
+              to="/forgot-password"
+              className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:underline"
+            >
               Forgot password?
             </Link>
-          </p>
-          <p className="text-center text-sm text-gray-500">
-            Don&apos;t have an account?{" "}
-            <Link to="/driver/register" className="text-green-600 hover:text-green-700 font-semibold transition-colors">
-              Register
-            </Link>
-          </p>
-          <div className="mt-5 pt-5 border-t border-gray-100 text-center">
-            <Link to="/user/login" className="text-sm text-gray-400 hover:text-green-600 transition-colors block">
-              Sign in as User
-            </Link>
           </div>
-        </div>
-      </div>
-    </div>
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-semibold disabled:opacity-50 transition-colors cursor-pointer"
+          >
+            {submitting ? "Signing in..." : "Sign In to Partner Console"}
+          </button>
+        </form>
+      ) : (
+        <form onSubmit={onVerify2FA} className="space-y-4">
+          <div>
+            <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+              Authenticator Code
+            </label>
+            <input
+              type="text"
+              value={twoFactorToken}
+              onChange={(e) => setTwoFactorToken(e.target.value)}
+              placeholder="000000"
+              maxLength={6}
+              autoFocus
+              className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-center tracking-[0.45em] font-mono text-xl font-bold text-slate-900 dark:text-white outline-none focus:border-emerald-500"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-semibold disabled:opacity-50 transition-colors cursor-pointer"
+          >
+            {submitting ? "Verifying..." : "Verify & Continue"}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setStep(1);
+              setTwoFactorToken("");
+              setChallengeToken("");
+            }}
+            className="w-full py-2 text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+          >
+            Back to login
+          </button>
+        </form>
+      )}
+    </AuthShell>
   );
 }
