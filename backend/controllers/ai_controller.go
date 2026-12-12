@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"math/rand"
 	"net/http"
 	"sort"
 	"strconv"
@@ -72,7 +71,10 @@ func RecommendDrivers(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	cursor, err := config.GetCollection("drivers").Find(ctx, filter)
+	findOpts := options.Find().
+		SetSort(bson.D{{Key: "averageRating", Value: -1}, {Key: "totalReviews", Value: -1}}).
+		SetLimit(25)
+	cursor, err := config.GetCollection("drivers").Find(ctx, filter, findOpts)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to query drivers"})
 		return
@@ -264,15 +266,18 @@ func GetHeatmap(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	findOpts := options.Find().SetSort(bson.M{"createdAt": -1}).SetLimit(500)
+	findOpts := options.Find().
+		SetSort(bson.M{"createdAt": -1}).
+		SetLimit(500).
+		SetProjection(bson.M{"pickupCoordinates": 1})
 	filter := bson.M{
-		"status":                 bson.M{"$in": []string{"completed", "ongoing", "accepted"}},
+		"status":                bson.M{"$in": []string{"completed", "ongoing", "accepted"}},
 		"pickupCoordinates.lat": bson.M{"$exists": true},
 		"pickupCoordinates.lng": bson.M{"$exists": true},
 	}
 
+	heatPoints := make([][3]float64, 0)
 	cursor, err := config.GetCollection("bookings").Find(ctx, filter, findOpts)
-	var heatPoints [][3]float64
 	if err == nil {
 		var bookings []models.Booking
 		_ = cursor.All(ctx, &bookings)
@@ -284,26 +289,28 @@ func GetHeatmap(c *gin.Context) {
 		}
 	}
 
-	source := "live"
-	if len(heatPoints) < 5 {
-		source = "synthetic"
-		heatPoints = [][3]float64{}
-		cities := []struct {
-			Lat, Lng float64
-		}{
-			{19.0760, 72.8777}, // Mumbai
-			{12.9716, 77.5946}, // Bangalore
-			{28.6139, 77.2090}, // Delhi
-		}
-		r := rand.New(rand.NewSource(time.Now().UnixNano()))
-		for _, city := range cities {
-			for i := 0; i < 17; i++ {
-				lat := city.Lat + (r.Float64()-0.5)*0.12
-				lng := city.Lng + (r.Float64()-0.5)*0.12
-				intensity := r.Float64()*0.8 + 0.2
-				heatPoints = append(heatPoints, [3]float64{lat, lng, intensity})
+	// Supplement with active verified driver locations if bookings heatmap is sparse
+	if len(heatPoints) < 10 {
+		dOpts := options.Find().SetLimit(200).SetProjection(bson.M{"location": 1})
+		if dCur, dErr := config.GetCollection("drivers").Find(ctx, bson.M{
+			"kycStatus": "approved",
+			"isActive":  true,
+			"deletedAt": nil,
+		}, dOpts); dErr == nil {
+			var drivers []models.Driver
+			_ = dCur.All(ctx, &drivers)
+			dCur.Close(ctx)
+			for _, d := range drivers {
+				if len(d.Location.Coordinates) == 2 && (d.Location.Coordinates[0] != 0 || d.Location.Coordinates[1] != 0) {
+					heatPoints = append(heatPoints, [3]float64{d.Location.Coordinates[1], d.Location.Coordinates[0], 0.6})
+				}
 			}
 		}
+	}
+
+	source := "live"
+	if len(heatPoints) == 0 {
+		source = "empty"
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -320,8 +327,8 @@ func VerifyKyc(c *gin.Context) {
 		return
 	}
 
-	// Validate licence using pattern extractor
-	result := services.ValidateLicenseNumber(req.ImageURL)
+	// Inspect license document with Gemini Vision OCR + regex pattern fallback
+	result := services.InspectLicenseDocument(req.ImageURL)
 
 	var licenseMatch *bool
 	if req.DriverID != "" && result.ExtractedLicenseNumber != "" {

@@ -3,11 +3,13 @@ package controllers
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"mymate-backend/config"
@@ -56,6 +58,11 @@ func GetOrCreateConversation(c *gin.Context) {
 	userOID, _ := userID.(bson.ObjectID)
 	roleVal, _ := c.Get("userRole")
 	userRole, _ := roleVal.(string)
+
+	if userRole != "user" && userRole != "driver" {
+		c.JSON(http.StatusForbidden, gin.H{"message": "Only users and drivers can start conversations"})
+		return
+	}
 
 	if req.RecipientID == userOID.Hex() {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "Cannot start a conversation with yourself"})
@@ -162,15 +169,25 @@ func GetConversations(c *gin.Context) {
 	roleVal, _ := c.Get("userRole")
 	userRole, _ := roleVal.(string)
 
+	if userRole != "user" && userRole != "driver" {
+		c.JSON(http.StatusForbidden, gin.H{"message": "Only users and drivers can start conversations"})
+		return
+	}
+
 	filter := bson.M{"user": userOID}
 	if userRole == "driver" {
 		filter = bson.M{"driver": userOID}
 	}
 
+	limit := 100
+	if l, err := strconv.Atoi(c.Query("limit")); err == nil && l > 0 && l <= 200 {
+		limit = l
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	findOpts := options.Find().SetSort(bson.M{"lastMessageAt": -1})
+	findOpts := options.Find().SetSort(bson.M{"lastMessageAt": -1}).SetLimit(int64(limit))
 	cursor, err := config.GetCollection("conversations").Find(ctx, filter, findOpts)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to fetch conversations"})
@@ -187,37 +204,93 @@ func GetConversations(c *gin.Context) {
 		conversations = []models.Conversation{}
 	}
 
-	me := myModel(userRole)
-	for i := range conversations {
-		convID := conversations[i].ID
-
-		// Count unread messages
-		count, _ := config.GetCollection("messages").CountDocuments(ctx, bson.M{
-			"conversation": convID,
-			"senderModel":  bson.M{"$ne": me},
-			"read":         false,
-		})
-		conversations[i].UnreadCount = int(count)
-
-		// Populate user
-		var u models.User
-		if err := config.GetCollection("users").FindOne(ctx, bson.M{"_id": conversations[i].User}).Decode(&u); err == nil {
-			conversations[i].UserObj = &models.UserSummary{
-				ID:       u.ID,
-				Name:     u.Name,
-				Avatar:   u.Avatar,
-				Locality: u.Locality,
+	if len(conversations) > 0 {
+		convIDs := make([]bson.ObjectID, 0, len(conversations))
+		userIDs := make([]bson.ObjectID, 0, len(conversations))
+		driverIDs := make([]bson.ObjectID, 0, len(conversations))
+		for _, conv := range conversations {
+			convIDs = append(convIDs, conv.ID)
+			if !conv.User.IsZero() {
+				userIDs = append(userIDs, conv.User)
+			}
+			if !conv.Driver.IsZero() {
+				driverIDs = append(driverIDs, conv.Driver)
 			}
 		}
 
-		// Populate driver
-		var d models.Driver
-		if err := config.GetCollection("drivers").FindOne(ctx, bson.M{"_id": conversations[i].Driver}).Decode(&d); err == nil {
-			conversations[i].DriverObj = &models.DriverSummary{
-				ID:       d.ID,
-				Name:     d.Name,
-				Avatar:   d.Avatar,
-				Locality: d.Locality,
+		me := myModel(userRole)
+		unreadMap := make(map[bson.ObjectID]int)
+		aggPipeline := mongo.Pipeline{
+			{{Key: "$match", Value: bson.M{
+				"conversation": bson.M{"$in": convIDs},
+				"senderModel":  bson.M{"$ne": me},
+				"read":         false,
+			}}},
+			{{Key: "$group", Value: bson.M{
+				"_id":   "$conversation",
+				"count": bson.M{"$sum": 1},
+			}}},
+		}
+		if aggCur, aggErr := config.GetCollection("messages").Aggregate(ctx, aggPipeline); aggErr == nil {
+			defer aggCur.Close(ctx)
+			for aggCur.Next(ctx) {
+				var row struct {
+					ID    bson.ObjectID `bson:"_id"`
+					Count int           `bson:"count"`
+				}
+				if err := aggCur.Decode(&row); err == nil {
+					unreadMap[row.ID] = row.Count
+				}
+			}
+		}
+
+		userMap := make(map[bson.ObjectID]models.UserSummary)
+		if len(userIDs) > 0 {
+			uOpts := options.Find().SetProjection(bson.M{"_id": 1, "name": 1, "avatar": 1, "locality": 1})
+			if uCur, uErr := config.GetCollection("users").Find(ctx, bson.M{"_id": bson.M{"$in": userIDs}}, uOpts); uErr == nil {
+				defer uCur.Close(ctx)
+				for uCur.Next(ctx) {
+					var u models.User
+					if err := uCur.Decode(&u); err == nil {
+						userMap[u.ID] = models.UserSummary{
+							ID:       u.ID,
+							Name:     u.Name,
+							Avatar:   u.Avatar,
+							Locality: u.Locality,
+						}
+					}
+				}
+			}
+		}
+
+		driverMap := make(map[bson.ObjectID]models.DriverSummary)
+		if len(driverIDs) > 0 {
+			dOpts := options.Find().SetProjection(bson.M{"_id": 1, "name": 1, "avatar": 1, "locality": 1})
+			if dCur, dErr := config.GetCollection("drivers").Find(ctx, bson.M{"_id": bson.M{"$in": driverIDs}}, dOpts); dErr == nil {
+				defer dCur.Close(ctx)
+				for dCur.Next(ctx) {
+					var d models.Driver
+					if err := dCur.Decode(&d); err == nil {
+						driverMap[d.ID] = models.DriverSummary{
+							ID:       d.ID,
+							Name:     d.Name,
+							Avatar:   d.Avatar,
+							Locality: d.Locality,
+						}
+					}
+				}
+			}
+		}
+
+		for i := range conversations {
+			conversations[i].UnreadCount = unreadMap[conversations[i].ID]
+			if u, ok := userMap[conversations[i].User]; ok {
+				uCopy := u
+				conversations[i].UserObj = &uCopy
+			}
+			if d, ok := driverMap[conversations[i].Driver]; ok {
+				dCopy := d
+				conversations[i].DriverObj = &dCopy
 			}
 		}
 	}
@@ -238,6 +311,16 @@ func GetMessages(c *gin.Context) {
 	roleVal, _ := c.Get("userRole")
 	userRole, _ := roleVal.(string)
 
+	if userRole != "user" && userRole != "driver" {
+		c.JSON(http.StatusForbidden, gin.H{"message": "Only users and drivers can start conversations"})
+		return
+	}
+
+	limit := 100
+	if l, err := strconv.Atoi(c.Query("limit")); err == nil && l > 0 && l <= 200 {
+		limit = l
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -252,8 +335,15 @@ func GetMessages(c *gin.Context) {
 		return
 	}
 
-	findOpts := options.Find().SetSort(bson.M{"createdAt": 1})
-	cursor, err := config.GetCollection("messages").Find(ctx, bson.M{"conversation": convOID}, findOpts)
+	msgFilter := bson.M{"conversation": convOID}
+	if beforeStr := strings.TrimSpace(c.Query("before")); beforeStr != "" {
+		if beforeTime, pErr := time.Parse(time.RFC3339Nano, beforeStr); pErr == nil {
+			msgFilter["createdAt"] = bson.M{"$lt": beforeTime}
+		}
+	}
+
+	findOpts := options.Find().SetSort(bson.M{"createdAt": -1}).SetLimit(int64(limit))
+	cursor, err := config.GetCollection("messages").Find(ctx, msgFilter, findOpts)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to fetch messages"})
 		return
@@ -268,6 +358,9 @@ func GetMessages(c *gin.Context) {
 	if messages == nil {
 		messages = []models.Message{}
 	}
+	for i, j := 0, len(messages)-1; i < j; i, j = i+1, j-1 {
+		messages[i], messages[j] = messages[j], messages[i]
+	}
 
 	// Mark messages from other party as read
 	me := myModel(userRole)
@@ -276,7 +369,10 @@ func GetMessages(c *gin.Context) {
 		bson.M{"$set": bson.M{"read": true, "updatedAt": time.Now()}},
 	)
 
-	c.JSON(http.StatusOK, gin.H{"messages": messages})
+	c.JSON(http.StatusOK, gin.H{
+		"messages": messages,
+		"hasMore":  len(messages) == limit,
+	})
 }
 
 // POST /api/v1/messages
@@ -292,6 +388,10 @@ func SendMessage(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "Message cannot be empty"})
 		return
 	}
+	if len(cleanText) > 4000 {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Message exceeds maximum length of 4000 characters"})
+		return
+	}
 
 	convOID, err := bson.ObjectIDFromHex(req.ConversationID)
 	if err != nil {
@@ -303,6 +403,11 @@ func SendMessage(c *gin.Context) {
 	userOID, _ := userID.(bson.ObjectID)
 	roleVal, _ := c.Get("userRole")
 	userRole, _ := roleVal.(string)
+
+	if userRole != "user" && userRole != "driver" {
+		c.JSON(http.StatusForbidden, gin.H{"message": "Only users and drivers can start conversations"})
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -369,6 +474,7 @@ func SendMessage(c *gin.Context) {
 	}
 
 	notif := models.Notification{
+		ID:        bson.NewObjectID(),
 		User:      recipientOID,
 		UserModel: recipientModel,
 		Title:     "New Message",
@@ -381,13 +487,9 @@ func SendMessage(c *gin.Context) {
 	}
 	_, _ = config.GetCollection("notifications").InsertOne(ctx, notif)
 
-	// Broadcast via Socket.IO
+	// Broadcast via WebSocket
 	socket.EmitChatMessage(convOID.Hex(), msg)
-	socket.EmitNotification(recipientOID.Hex(), map[string]interface{}{
-		"title": "New Message",
-		"body":  previewShort,
-		"link":  "/messages/" + convOID.Hex(),
-	})
+	socket.EmitNotification(recipientOID.Hex(), notif)
 
 	c.JSON(http.StatusCreated, gin.H{"message": msg})
 }
@@ -404,6 +506,11 @@ func MarkConversationRead(c *gin.Context) {
 	userOID, _ := userID.(bson.ObjectID)
 	roleVal, _ := c.Get("userRole")
 	userRole, _ := roleVal.(string)
+
+	if userRole != "user" && userRole != "driver" {
+		c.JSON(http.StatusForbidden, gin.H{"message": "Only users and drivers can start conversations"})
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

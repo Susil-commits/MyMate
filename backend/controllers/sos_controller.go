@@ -73,6 +73,10 @@ func TriggerEmergencySOS(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"message": "You are not an authorized party to this trip"})
 		return
 	}
+	if booking.Status != "accepted" && booking.Status != "ongoing" {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "SOS can only be triggered for accepted or active ongoing trips"})
+		return
+	}
 
 	// 2. Fetch User and Driver Details for emergency dispatch payload
 	var rider models.User
@@ -109,10 +113,14 @@ func TriggerEmergencySOS(c *gin.Context) {
 		UpdatedAt:        now,
 	}
 
+	incident.ID = bson.NewObjectID()
 	insertRes, err := config.GetCollection("incidents").InsertOne(ctx, incident)
 	if err != nil {
 		telemetry.LogError("Failed to record emergency incident", err)
-	} else if oid, ok := insertRes.InsertedID.(bson.ObjectID); ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to persist SOS emergency incident"})
+		return
+	}
+	if oid, ok := insertRes.InsertedID.(bson.ObjectID); ok {
 		incident.ID = oid
 	}
 
@@ -243,9 +251,17 @@ func AdminResolveIncident(c *gin.Context) {
 		updateFields["resolvedAt"] = now
 	}
 
-	res, err := config.GetCollection("incidents").UpdateOne(ctx, bson.M{"_id": incidentOID}, bson.M{"$set": updateFields})
-	if err != nil || res.MatchedCount == 0 {
-		c.JSON(http.StatusNotFound, gin.H{"message": "Incident not found"})
+	res, err := config.GetCollection("incidents").UpdateOne(
+		ctx,
+		bson.M{"_id": incidentOID, "status": bson.M{"$ne": "resolved"}},
+		bson.M{"$set": updateFields},
+	)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to update incident"})
+		return
+	}
+	if res.MatchedCount == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Incident not found or already resolved"})
 		return
 	}
 

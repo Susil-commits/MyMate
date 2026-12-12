@@ -54,13 +54,12 @@ func GetFavorites(c *gin.Context) {
 		drivers = []models.Driver{}
 	}
 
-	// Sanitize drivers
+	sanitized := make([]models.SanitizedDriver, 0, len(drivers))
 	for i := range drivers {
-		drivers[i].Password = ""
-		drivers[i].TwoFactorSecret = ""
+		sanitized = append(sanitized, models.SanitizeDriver(&drivers[i], false))
 	}
 
-	c.JSON(http.StatusOK, gin.H{"favorites": drivers})
+	c.JSON(http.StatusOK, gin.H{"favorites": sanitized})
 }
 
 // POST /api/v1/favorites

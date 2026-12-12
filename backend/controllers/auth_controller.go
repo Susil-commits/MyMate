@@ -100,7 +100,7 @@ func UserRegister(c *gin.Context) {
 		return
 	}
 
-	config.SendVerificationEmail(email, rawToken)
+	config.SendVerificationEmail(email, rawToken, "user")
 
 	c.JSON(http.StatusCreated, gin.H{"message": "Account created. Please verify your email."})
 }
@@ -124,13 +124,28 @@ func UserLogin(c *gin.Context) {
 		return
 	}
 
+	if user.DeletedAt != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"message": "Your account has been deleted"})
+		return
+	}
+
 	if !user.IsActive {
 		c.JSON(http.StatusForbidden, gin.H{"message": "Your account has been deactivated. Contact support."})
 		return
 	}
 
 	if user.IsTwoFactorEnabled {
-		c.JSON(http.StatusOK, gin.H{"requires2FA": true, "role": "user", "email": user.Email})
+		challengeToken, chErr := utils.Generate2FAChallengeToken(user.ID, "user", user.TokenVersion)
+		if chErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to initiate 2FA challenge"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"requires2FA":    true,
+			"role":           "user",
+			"email":          user.Email,
+			"challengeToken": challengeToken,
+		})
 		return
 	}
 
@@ -247,7 +262,7 @@ func DriverRegister(c *gin.Context) {
 		return
 	}
 
-	config.SendVerificationEmail(email, rawToken)
+	config.SendVerificationEmail(email, rawToken, "driver")
 
 	c.JSON(http.StatusCreated, gin.H{"message": "Driver account created. Please verify your email."})
 }
@@ -271,8 +286,28 @@ func DriverLogin(c *gin.Context) {
 		return
 	}
 
+	if driver.DeletedAt != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"message": "Your account has been deleted"})
+		return
+	}
+
+	if driver.KycStatus == "approved" && !driver.IsActive {
+		c.JSON(http.StatusForbidden, gin.H{"message": "Your driver account has been deactivated. Contact support."})
+		return
+	}
+
 	if driver.IsTwoFactorEnabled {
-		c.JSON(http.StatusOK, gin.H{"requires2FA": true, "role": "driver", "email": driver.Email})
+		challengeToken, chErr := utils.Generate2FAChallengeToken(driver.ID, "driver", driver.TokenVersion)
+		if chErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to initiate 2FA challenge"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"requires2FA":    true,
+			"role":           "driver",
+			"email":          driver.Email,
+			"challengeToken": challengeToken,
+		})
 		return
 	}
 
@@ -299,10 +334,14 @@ func CompleteDriverProfile(c *gin.Context) {
 	}
 	driver := driverObj.(*models.Driver)
 
-	name := c.PostForm("name")
-	nationality := c.PostForm("nationality")
-	locality := c.PostForm("locality")
-	licenseNumber := c.PostForm("licenseNumber")
+	name := strings.TrimSpace(c.PostForm("name"))
+	nationality := strings.TrimSpace(c.PostForm("nationality"))
+	locality := strings.TrimSpace(c.PostForm("locality"))
+	licenseNumber := strings.ToUpper(strings.TrimSpace(c.PostForm("licenseNumber")))
+	if name == "" || locality == "" || licenseNumber == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Name, locality, and license number are required"})
+		return
+	}
 	experienceYears := utils.ParseIntDefault(c.PostForm("experienceYears"), 0)
 	hourlyRate := utils.ParseIntDefault(c.PostForm("hourlyRate"), 0)
 	dailyRate := utils.ParseIntDefault(c.PostForm("dailyRate"), 0)
@@ -345,6 +384,21 @@ func CompleteDriverProfile(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	// Ensure licenseNumber is not already registered to another driver
+	dupCount, _ := config.DB.Collection("drivers").CountDocuments(ctx, bson.M{
+		"_id":           bson.M{"$ne": driver.ID},
+		"licenseNumber": licenseNumber,
+	})
+	if dupCount > 0 {
+		c.JSON(http.StatusConflict, gin.H{"message": "This driving license number is already registered with another account"})
+		return
+	}
+
+	nextKycStatus := driver.KycStatus
+	if nextKycStatus == "" || nextKycStatus == "rejected" || licenseNumber != driver.LicenseNumber || licenseImg.URL != driver.LicenseImage.URL {
+		nextKycStatus = "pending"
+	}
+
 	update := bson.D{
 		{Key: "$set", Value: bson.D{
 			{Key: "name", Value: name},
@@ -359,7 +413,7 @@ func CompleteDriverProfile(c *gin.Context) {
 			{Key: "vehicleTypes", Value: vehicleTypes},
 			{Key: "bio", Value: bio},
 			{Key: "profileCompleted", Value: true},
-			{Key: "kycStatus", Value: "pending"},
+			{Key: "kycStatus", Value: nextKycStatus},
 			{Key: "updatedAt", Value: time.Now()},
 		}},
 	}
@@ -382,7 +436,7 @@ func CompleteDriverProfile(c *gin.Context) {
 	driver.VehicleTypes = vehicleTypes
 	driver.Bio = bio
 	driver.ProfileCompleted = true
-	driver.KycStatus = "pending"
+	driver.KycStatus = nextKycStatus
 
 	c.JSON(http.StatusOK, gin.H{"driver": models.SanitizeDriver(driver, true)})
 }
@@ -406,8 +460,8 @@ func AdminLogin(c *gin.Context) {
 		return
 	}
 
-	// If secondary admin security code is configured, verify it
-	if config.AppConfig.AdminCode != "" && input.AdminCode != "" && input.AdminCode != config.AppConfig.AdminCode {
+	// If secondary admin security code is configured, strictly enforce it
+	if config.AppConfig.AdminCode != "" && input.AdminCode != config.AppConfig.AdminCode {
 		c.JSON(http.StatusUnauthorized, gin.H{"message": "Invalid administrator security code"})
 		return
 	}
@@ -415,7 +469,7 @@ func AdminLogin(c *gin.Context) {
 	now := time.Now()
 	_, _ = config.DB.Collection("admins").UpdateOne(ctx, bson.D{{Key: "_id", Value: admin.ID}}, bson.D{{Key: "$set", Value: bson.D{{Key: "lastLoginAt", Value: now}}}})
 
-	token, _ := utils.GenerateToken(admin.ID, "admin", 0)
+	token, _ := utils.GenerateToken(admin.ID, "admin", admin.TokenVersion)
 	utils.SetTokenCookie(c, token)
 
 	c.JSON(http.StatusOK, gin.H{"role": "admin", "admin": admin})
@@ -452,6 +506,10 @@ func ForgotPassword(c *gin.Context) {
 	}
 
 	email := strings.ToLower(strings.TrimSpace(input.Email))
+	if input.Role != "user" && input.Role != "driver" {
+		c.JSON(http.StatusOK, gin.H{"message": "If an account exists, a reset link has been sent"})
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -486,6 +544,14 @@ func ResetPassword(c *gin.Context) {
 		return
 	}
 
+	if input.Role != "user" && input.Role != "driver" {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid role"})
+		return
+	}
+	if input.Role != "user" && input.Role != "driver" {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid role"})
+		return
+	}
 	hashedToken := models.HashToken(input.Token)
 	collection := "users"
 	if input.Role == "driver" {
@@ -545,6 +611,14 @@ func VerifyEmail(c *gin.Context) {
 		return
 	}
 
+	if input.Role != "user" && input.Role != "driver" {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid role"})
+		return
+	}
+	if input.Role != "user" && input.Role != "driver" {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid role"})
+		return
+	}
 	hashedToken := models.HashToken(input.Token)
 	collection := "users"
 	if input.Role == "driver" {
@@ -590,6 +664,10 @@ func ResendVerification(c *gin.Context) {
 		return
 	}
 
+	if input.Role != "user" && input.Role != "driver" {
+		c.JSON(http.StatusOK, gin.H{"message": "If the email exists and is unverified, a new link has been sent"})
+		return
+	}
 	email := strings.ToLower(strings.TrimSpace(input.Email))
 	collection := "users"
 	if input.Role == "driver" {
@@ -615,7 +693,7 @@ func ResendVerification(c *gin.Context) {
 
 	res, err := config.DB.Collection(collection).UpdateOne(ctx, filter, update)
 	if err == nil && res.MatchedCount > 0 {
-		config.SendVerificationEmail(email, rawToken)
+		config.SendVerificationEmail(email, rawToken, input.Role)
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "If the email exists and is unverified, a new link has been sent"})
@@ -648,10 +726,12 @@ func LogoutAll(c *gin.Context) {
 	role, _ := c.Get("userRole")
 	userID, exists := c.Get("userID")
 
-	if exists && role != "admin" {
+	if exists {
 		collection := "users"
 		if role == "driver" {
 			collection = "drivers"
+		} else if role == "admin" {
+			collection = "admins"
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

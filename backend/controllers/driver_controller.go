@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,7 +56,7 @@ func GetDrivers(c *gin.Context) {
 		filter["$text"] = bson.M{"$search": search}
 	}
 	if locality != "" {
-		filter["locality"] = bson.M{"$regex": locality, "$options": "i"}
+		filter["locality"] = bson.M{"$regex": regexp.QuoteMeta(locality), "$options": "i"}
 	}
 	if minExp != "" {
 		if exp, err := strconv.ParseFloat(minExp, 64); err == nil {
@@ -232,10 +233,11 @@ func GetNearbyDriversRadar(c *gin.Context) {
 
 			if len(oids) > 0 {
 				filter := bson.M{
-					"_id":       bson.M{"$in": oids},
-					"kycStatus": "approved",
-					"isActive":  true,
-					"deletedAt": nil,
+					"_id":          bson.M{"$in": oids},
+					"kycStatus":    "approved",
+					"isActive":     true,
+					"availability": "available",
+					"deletedAt":    nil,
 				}
 				if vehicleFilter != "" {
 					filter["vehicleTypes"] = vehicleFilter
@@ -284,9 +286,10 @@ func GetNearbyDriversRadar(c *gin.Context) {
 	if len(radarDrivers) == 0 {
 		source = "mongodb_geo"
 		filter := bson.M{
-			"kycStatus": "approved",
-			"isActive":  true,
-			"deletedAt": nil,
+			"kycStatus":    "approved",
+			"isActive":     true,
+			"availability": "available",
+			"deletedAt":    nil,
 			"location": bson.M{
 				"$geoWithin": bson.M{
 					"$centerSphere": bson.A{
@@ -465,19 +468,68 @@ func UpdateDriverProfile(c *gin.Context) {
 	}
 	driver := driverObj.(*models.Driver)
 
-	name := c.PostForm("name")
-	phone := c.PostForm("phone")
-	nationality := c.PostForm("nationality")
-	locality := c.PostForm("locality")
-	experienceYears := utils.ParseIntDefault(c.PostForm("experienceYears"), int(driver.ExperienceYears))
-	hourlyRate := utils.ParseIntDefault(c.PostForm("hourlyRate"), int(driver.HourlyRate))
-	dailyRate := utils.ParseIntDefault(c.PostForm("dailyRate"), int(driver.DailyRate))
-	bio := c.PostForm("bio")
-	availability := c.PostForm("availability")
-	languagesRaw := c.PostForm("languages")
-	vehicleTypesRaw := c.PostFormArray("vehicleTypes")
-	if len(vehicleTypesRaw) == 0 && c.PostForm("vehicleTypes") != "" {
-		vehicleTypesRaw = strings.Split(c.PostForm("vehicleTypes"), ",")
+	var (
+		name, phone, nationality, locality, bio, availability, languagesRaw string
+		experienceYears, hourlyRate, dailyRate                              int
+		vehicleTypesRaw                                                     []string
+		isJSON                                                              = strings.Contains(c.ContentType(), "application/json")
+	)
+
+	if isJSON {
+		var body struct {
+			Name            string   `json:"name"`
+			Phone           string   `json:"phone"`
+			Nationality     string   `json:"nationality"`
+			Locality        string   `json:"locality"`
+			ExperienceYears *float64 `json:"experienceYears"`
+			HourlyRate      *float64 `json:"hourlyRate"`
+			DailyRate       *float64 `json:"dailyRate"`
+			Bio             string   `json:"bio"`
+			Availability    string   `json:"availability"`
+			Languages       string   `json:"languages"`
+			VehicleTypes    []string `json:"vehicleTypes"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid profile JSON payload"})
+			return
+		}
+		name = strings.TrimSpace(body.Name)
+		phone = strings.TrimSpace(body.Phone)
+		nationality = strings.TrimSpace(body.Nationality)
+		locality = strings.TrimSpace(body.Locality)
+		bio = body.Bio
+		availability = strings.TrimSpace(body.Availability)
+		languagesRaw = body.Languages
+		vehicleTypesRaw = body.VehicleTypes
+		if body.ExperienceYears != nil {
+			experienceYears = int(*body.ExperienceYears)
+		}
+		if body.HourlyRate != nil {
+			hourlyRate = int(*body.HourlyRate)
+		}
+		if body.DailyRate != nil {
+			dailyRate = int(*body.DailyRate)
+		}
+	} else {
+		name = strings.TrimSpace(c.PostForm("name"))
+		phone = strings.TrimSpace(c.PostForm("phone"))
+		nationality = strings.TrimSpace(c.PostForm("nationality"))
+		locality = strings.TrimSpace(c.PostForm("locality"))
+		experienceYears = utils.ParseIntDefault(c.PostForm("experienceYears"), int(driver.ExperienceYears))
+		hourlyRate = utils.ParseIntDefault(c.PostForm("hourlyRate"), int(driver.HourlyRate))
+		dailyRate = utils.ParseIntDefault(c.PostForm("dailyRate"), int(driver.DailyRate))
+		bio = c.PostForm("bio")
+		availability = strings.TrimSpace(c.PostForm("availability"))
+		languagesRaw = c.PostForm("languages")
+		vehicleTypesRaw = c.PostFormArray("vehicleTypes")
+		if len(vehicleTypesRaw) == 0 && c.PostForm("vehicleTypes") != "" {
+			vehicleTypesRaw = strings.Split(c.PostForm("vehicleTypes"), ",")
+		}
+	}
+
+	if availability != "" && availability != "available" && availability != "busy" && availability != "offline" {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Availability must be 'available', 'busy', or 'offline'"})
+		return
 	}
 
 	updateDoc := bson.M{
@@ -550,29 +602,31 @@ func UpdateDriverProfile(c *gin.Context) {
 	}
 
 	// Avatar upload (sanitized + extension & 5MB bounds)
-	if url, publicID, status, upErr := utils.SaveValidatedUpload(
-		c, "avatar", "uploads/mymate/avatars", driver.ID.Hex(), utils.DefaultImageExtensions, 5*1024*1024,
-	); upErr != nil {
-		c.JSON(status, gin.H{"message": upErr.Error()})
-		return
-	} else if url != "" {
-		driver.Avatar = models.ImageRef{URL: url, PublicID: publicID}
-		updateDoc["avatar"] = driver.Avatar
-	}
+	if !isJSON {
+		if url, publicID, status, upErr := utils.SaveValidatedUpload(
+			c, "avatar", "uploads/mymate/avatars", driver.ID.Hex(), utils.DefaultImageExtensions, 5*1024*1024,
+		); upErr != nil {
+			c.JSON(status, gin.H{"message": upErr.Error()})
+			return
+		} else if url != "" {
+			driver.Avatar = models.ImageRef{URL: url, PublicID: publicID}
+			updateDoc["avatar"] = driver.Avatar
+		}
 
-	// License Image upload (sanitized + extension & 5MB bounds)
-	if url, publicID, status, upErr := utils.SaveValidatedUpload(
-		c, "licenseImage", "uploads/mymate/licenses", driver.ID.Hex(), utils.DefaultDocumentExtensions, 5*1024*1024,
-	); upErr != nil {
-		c.JSON(status, gin.H{"message": upErr.Error()})
-		return
-	} else if url != "" {
-		driver.LicenseImage = models.ImageRef{URL: url, PublicID: publicID}
-		updateDoc["licenseImage"] = driver.LicenseImage
+		// License Image upload (sanitized + extension & 5MB bounds)
+		if url, publicID, status, upErr := utils.SaveValidatedUpload(
+			c, "licenseImage", "uploads/mymate/licenses", driver.ID.Hex(), utils.DefaultDocumentExtensions, 5*1024*1024,
+		); upErr != nil {
+			c.JSON(status, gin.H{"message": upErr.Error()})
+			return
+		} else if url != "" {
+			driver.LicenseImage = models.ImageRef{URL: url, PublicID: publicID}
+			updateDoc["licenseImage"] = driver.LicenseImage
 
-		if c.PostForm("resubmitKyc") == "true" {
-			updateDoc["kycStatus"] = "pending"
-			driver.KycStatus = "pending"
+			if c.PostForm("resubmitKyc") == "true" {
+				updateDoc["kycStatus"] = "pending"
+				driver.KycStatus = "pending"
+			}
 		}
 	}
 

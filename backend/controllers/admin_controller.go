@@ -3,10 +3,11 @@ package controllers
 import (
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -52,6 +53,22 @@ func GetDashboardStats(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	// 1M-scale Redis read-through cache (30s TTL)
+	const cacheKey = "admin:dashboard:stats"
+	if config.RedisClient != nil {
+		if cached, cErr := config.RedisClient.Get(ctx, cacheKey).Bytes(); cErr == nil {
+			var cachedData map[string]interface{}
+			if json.Unmarshal(cached, &cachedData) == nil {
+				c.JSON(http.StatusOK, gin.H{
+					"success": true,
+					"message": "Dashboard stats retrieved (cached)",
+					"data":    cachedData,
+				})
+				return
+			}
+		}
+	}
+
 	notDeleted := bson.M{"deletedAt": nil}
 
 	totalDrivers, _ := config.GetCollection("drivers").CountDocuments(ctx, notDeleted)
@@ -92,19 +109,26 @@ func GetDashboardStats(c *gin.Context) {
 		cursor.Close(ctx)
 	}
 
+	statsData := gin.H{
+		"totalDrivers":      totalDrivers,
+		"activeDrivers":     activeDrivers,
+		"totalUsers":        totalUsers,
+		"totalBookings":     totalBookings,
+		"pendingKyc":        pendingKyc,
+		"completedBookings": completedBookings,
+		"cancelledBookings": cancelledBookings,
+		"revenue":           revenue,
+	}
+	if config.RedisClient != nil {
+		if encoded, mErr := json.Marshal(statsData); mErr == nil {
+			config.RedisClient.Set(ctx, cacheKey, encoded, 30*time.Second)
+		}
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "Dashboard stats retrieved",
-		"data": gin.H{
-			"totalDrivers":      totalDrivers,
-			"activeDrivers":     activeDrivers,
-			"totalUsers":        totalUsers,
-			"totalBookings":     totalBookings,
-			"pendingKyc":        pendingKyc,
-			"completedBookings": completedBookings,
-			"cancelledBookings": cancelledBookings,
-			"revenue":           revenue,
-		},
+		"data":    statsData,
 	})
 }
 
@@ -245,27 +269,29 @@ func GetAdminHeatmap(c *gin.Context) {
 
 	heatPoints := make([][3]float64, 0)
 
-	// Active drivers
+	// Active drivers (bounded projection for 1M scale)
+	dFindOpts := options.Find().SetLimit(300).SetProjection(bson.M{"location": 1})
 	dCursor, err := config.GetCollection("drivers").Find(ctx, bson.M{
-		"isActive": true,
-		"location": bson.M{"$exists": true},
-	})
+		"isActive":  true,
+		"kycStatus": "approved",
+		"deletedAt": nil,
+		"location":  bson.M{"$exists": true},
+	}, dFindOpts)
 	if err == nil {
 		var drivers []models.Driver
 		_ = dCursor.All(ctx, &drivers)
 		dCursor.Close(ctx)
 		for _, d := range drivers {
-			if len(d.Location.Coordinates) == 2 {
-				// [lat, lng, intensity]
+			if len(d.Location.Coordinates) == 2 && (d.Location.Coordinates[0] != 0 || d.Location.Coordinates[1] != 0) {
 				heatPoints = append(heatPoints, [3]float64{d.Location.Coordinates[1], d.Location.Coordinates[0], 0.6})
 			}
 		}
 	}
 
-	// Recent bookings
-	bFindOpts := options.Find().SetSort(bson.M{"createdAt": -1}).SetLimit(100)
+	// Recent bookings (projected)
+	bFindOpts := options.Find().SetSort(bson.M{"createdAt": -1}).SetLimit(200).SetProjection(bson.M{"pickupCoordinates": 1})
 	bCursor, err := config.GetCollection("bookings").Find(ctx, bson.M{
-		"pickupCoordinates": bson.M{"$exists": true},
+		"pickupCoordinates.lat": bson.M{"$exists": true},
 	}, bFindOpts)
 	if err == nil {
 		var bookings []models.Booking
@@ -278,23 +304,15 @@ func GetAdminHeatmap(c *gin.Context) {
 		}
 	}
 
-	// Fallback mock points around Mumbai if empty
+	source := "live"
 	if len(heatPoints) == 0 {
-		baseLat := 19.0760
-		baseLng := 72.8777
-		r := rand.New(rand.NewSource(time.Now().UnixNano()))
-		for i := 0; i < 50; i++ {
-			lat := baseLat + (r.Float64()-0.5)*0.1
-			lng := baseLng + (r.Float64()-0.5)*0.1
-			intensity := r.Float64()*0.8 + 0.2
-			heatPoints = append(heatPoints, [3]float64{lat, lng, intensity})
-		}
+		source = "empty"
 	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "Heatmap data retrieved",
-		"data":    gin.H{"heatPoints": heatPoints},
+		"data":    gin.H{"heatPoints": heatPoints, "source": source},
 	})
 }
 
@@ -374,7 +392,7 @@ func GetPendingDrivers(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	findOpts := options.Find().SetSort(bson.M{"updatedAt": -1})
+	findOpts := options.Find().SetSort(bson.M{"updatedAt": -1}).SetLimit(100)
 	cursor, err := config.GetCollection("drivers").Find(ctx, bson.M{
 		"kycStatus":        "pending",
 		"profileCompleted": true,
@@ -847,6 +865,17 @@ func GetAllBookings(c *gin.Context) {
 	})
 }
 
+func escapeCSVCell(val string) string {
+	trimmed := strings.TrimLeft(val, " ")
+	if trimmed != "" {
+		switch trimmed[0] {
+		case '=', '+', '-', '@', '\t', '\r':
+			return "'" + val
+		}
+	}
+	return val
+}
+
 // GET /api/v1/admin/bookings/export
 func ExportBookingsCSV(c *gin.Context) {
 	if config.DB == nil {
@@ -854,13 +883,13 @@ func ExportBookingsCSV(c *gin.Context) {
 		return
 	}
 
-	c.Header("Content-Type", "text/csv")
+	c.Header("Content-Type", "text/csv; charset=utf-8")
 	c.Header("Content-Disposition", "attachment; filename=\"bookings.csv\"")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	findOpts := options.Find().SetSort(bson.M{"createdAt": -1})
+	findOpts := options.Find().SetSort(bson.M{"createdAt": -1}).SetLimit(5000)
 	cursor, err := config.GetCollection("bookings").Find(ctx, bson.M{}, findOpts)
 	if err != nil {
 		c.String(http.StatusInternalServerError, "Failed to stream bookings")
@@ -868,45 +897,74 @@ func ExportBookingsCSV(c *gin.Context) {
 	}
 	defer cursor.Close(ctx)
 
+	var bookings []models.Booking
+	if err := cursor.All(ctx, &bookings); err != nil {
+		c.String(http.StatusInternalServerError, "Failed to decode bookings")
+		return
+	}
+
+	userIDSet := make(map[bson.ObjectID]bool)
+	driverIDSet := make(map[bson.ObjectID]bool)
+	for _, b := range bookings {
+		if !b.User.IsZero() {
+			userIDSet[b.User] = true
+		}
+		if !b.Driver.IsZero() {
+			driverIDSet[b.Driver] = true
+		}
+	}
+	var userIDs, driverIDs []bson.ObjectID
+	for id := range userIDSet {
+		userIDs = append(userIDs, id)
+	}
+	for id := range driverIDSet {
+		driverIDs = append(driverIDs, id)
+	}
+
+	userCache := make(map[bson.ObjectID]string)
+	if len(userIDs) > 0 {
+		uOpts := options.Find().SetProjection(bson.M{"_id": 1, "name": 1})
+		if uCur, uErr := config.GetCollection("users").Find(ctx, bson.M{"_id": bson.M{"$in": userIDs}}, uOpts); uErr == nil {
+			var users []models.User
+			if uCur.All(ctx, &users) == nil {
+				for _, u := range users {
+					userCache[u.ID] = u.Name
+				}
+			}
+			uCur.Close(ctx)
+		}
+	}
+	driverCache := make(map[bson.ObjectID]string)
+	if len(driverIDs) > 0 {
+		dOpts := options.Find().SetProjection(bson.M{"_id": 1, "name": 1})
+		if dCur, dErr := config.GetCollection("drivers").Find(ctx, bson.M{"_id": bson.M{"$in": driverIDs}}, dOpts); dErr == nil {
+			var drivers []models.Driver
+			if dCur.All(ctx, &drivers) == nil {
+				for _, d := range drivers {
+					driverCache[d.ID] = d.Name
+				}
+			}
+			dCur.Close(ctx)
+		}
+	}
+
 	writer := csv.NewWriter(c.Writer)
 	defer writer.Flush()
 
-	// Header
-	_ = writer.Write([]string{"ID", "User", "Driver", "Status", "Amount", "Date"})
-
-	userCache := make(map[bson.ObjectID]string)
-	driverCache := make(map[bson.ObjectID]string)
-
-	for cursor.Next(ctx) {
-		var b models.Booking
-		if err := cursor.Decode(&b); err == nil {
-			userName, foundUser := userCache[b.User]
-			if !foundUser {
-				var u models.User
-				if err := config.GetCollection("users").FindOne(ctx, bson.M{"_id": b.User}).Decode(&u); err == nil {
-					userName = u.Name
-				}
-				userCache[b.User] = userName
-			}
-
-			driverName, foundDriver := driverCache[b.Driver]
-			if !foundDriver {
-				var d models.Driver
-				if err := config.GetCollection("drivers").FindOne(ctx, bson.M{"_id": b.Driver}).Decode(&d); err == nil {
-					driverName = d.Name
-				}
-				driverCache[b.Driver] = driverName
-			}
-
-			_ = writer.Write([]string{
-				b.ID.Hex(),
-				userName,
-				driverName,
-				b.Status,
-				fmt.Sprintf("%.2f", b.TotalAmount),
-				b.CreatedAt.Format(time.RFC3339),
-			})
-			writer.Flush()
-		}
+	_ = writer.Write([]string{"ID", "User", "Driver", "HireType", "Status", "PaymentStatus", "AmountINR", "PickupLocation", "DropLocation", "CreatedAt"})
+	for _, b := range bookings {
+		_ = writer.Write([]string{
+			b.ID.Hex(),
+			escapeCSVCell(userCache[b.User]),
+			escapeCSVCell(driverCache[b.Driver]),
+			escapeCSVCell(b.HireType),
+			escapeCSVCell(b.Status),
+			escapeCSVCell(b.PaymentStatus),
+			fmt.Sprintf("%.2f", b.TotalAmount),
+			escapeCSVCell(b.PickupLocation),
+			escapeCSVCell(b.DropLocation),
+			b.CreatedAt.Format(time.RFC3339),
+		})
 	}
+	writer.Flush()
 }

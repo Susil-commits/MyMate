@@ -3,15 +3,20 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"mymate-backend/config"
 	"mymate-backend/models"
+	"mymate-backend/socket"
 )
 
 type createReviewReq struct {
@@ -26,27 +31,33 @@ type updateReviewReq struct {
 	Comment *string  `json:"comment"`
 }
 
-// Recalculates driver averageRating and totalReviews
+// Recalculates driver averageRating and totalReviews via MongoDB aggregation pipeline
 func recalculateDriverRating(ctx context.Context, driverOID bson.ObjectID) {
-	cursor, err := config.GetCollection("reviews").Find(ctx, bson.M{"driver": driverOID})
+	pipeline := mongo.Pipeline{
+		{{Key: "$match", Value: bson.M{"driver": driverOID}}},
+		{{Key: "$group", Value: bson.M{
+			"_id":   "$driver",
+			"avg":   bson.M{"$avg": "$rating"},
+			"count": bson.M{"$sum": 1},
+		}}},
+	}
+	cursor, err := config.GetCollection("reviews").Aggregate(ctx, pipeline)
 	if err != nil {
 		return
 	}
 	defer cursor.Close(ctx)
 
-	var totalRating float64
-	var count int
-	for cursor.Next(ctx) {
-		var r models.Review
-		if err := cursor.Decode(&r); err == nil {
-			totalRating += r.Rating
-			count++
-		}
-	}
-
 	avg := 5.0
-	if count > 0 {
-		avg = totalRating / float64(count)
+	count := 0
+	if cursor.Next(ctx) {
+		var res struct {
+			Avg   float64 `bson:"avg"`
+			Count int     `bson:"count"`
+		}
+		if err := cursor.Decode(&res); err == nil && res.Count > 0 {
+			avg = math.Round(res.Avg*100) / 100
+			count = res.Count
+		}
 	}
 
 	_, _ = config.GetCollection("drivers").UpdateOne(ctx,
@@ -140,6 +151,7 @@ func CreateReview(c *gin.Context) {
 		UpdatedAt: now,
 	}
 	_, _ = config.GetCollection("notifications").InsertOne(ctx, notif)
+	socket.EmitNotification(driverOID.Hex(), notif)
 
 	c.JSON(http.StatusCreated, gin.H{"review": review})
 }
@@ -152,11 +164,24 @@ func GetDriverReviews(c *gin.Context) {
 		return
 	}
 
+	page := 1
+	limit := 20
+	if p, err := strconv.Atoi(c.Query("page")); err == nil && p > 0 {
+		page = p
+	}
+	if l, err := strconv.Atoi(c.Query("limit")); err == nil && l > 0 && l <= 100 {
+		limit = l
+	}
+	skip := int64((page - 1) * limit)
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	findOpts := options.Find().SetSort(bson.M{"createdAt": -1})
-	cursor, err := config.GetCollection("reviews").Find(ctx, bson.M{"driver": driverOID}, findOpts)
+	filter := bson.M{"driver": driverOID}
+	total, _ := config.GetCollection("reviews").CountDocuments(ctx, filter)
+
+	findOpts := options.Find().SetSort(bson.M{"createdAt": -1}).SetSkip(skip).SetLimit(int64(limit))
+	cursor, err := config.GetCollection("reviews").Find(ctx, filter, findOpts)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to fetch reviews"})
 		return
@@ -172,19 +197,44 @@ func GetDriverReviews(c *gin.Context) {
 		reviews = []models.Review{}
 	}
 
-	// Populate user name and avatar
-	for i := range reviews {
-		var u models.User
-		if err := config.GetCollection("users").FindOne(ctx, bson.M{"_id": reviews[i].User}).Decode(&u); err == nil {
-			reviews[i].UserObj = &models.UserSummary{
-				ID:     u.ID,
-				Name:   u.Name,
-				Avatar: u.Avatar,
+	if len(reviews) > 0 {
+		userIDs := make([]bson.ObjectID, 0, len(reviews))
+		for _, r := range reviews {
+			if !r.User.IsZero() {
+				userIDs = append(userIDs, r.User)
+			}
+		}
+		userMap := make(map[bson.ObjectID]models.UserSummary)
+		if len(userIDs) > 0 {
+			uOpts := options.Find().SetProjection(bson.M{"_id": 1, "name": 1, "avatar": 1})
+			if uCur, uErr := config.GetCollection("users").Find(ctx, bson.M{"_id": bson.M{"$in": userIDs}}, uOpts); uErr == nil {
+				defer uCur.Close(ctx)
+				for uCur.Next(ctx) {
+					var u models.User
+					if err := uCur.Decode(&u); err == nil {
+						userMap[u.ID] = models.UserSummary{
+							ID:     u.ID,
+							Name:   u.Name,
+							Avatar: u.Avatar,
+						}
+					}
+				}
+			}
+		}
+		for i := range reviews {
+			if u, ok := userMap[reviews[i].User]; ok {
+				uCopy := u
+				reviews[i].UserObj = &uCopy
 			}
 		}
 	}
 
-	c.JSON(http.StatusOK, gin.H{"reviews": reviews})
+	c.JSON(http.StatusOK, gin.H{
+		"reviews": reviews,
+		"total":   total,
+		"page":    page,
+		"limit":   limit,
+	})
 }
 
 // GET /api/v1/reviews/booking/:bookingId
@@ -268,12 +318,17 @@ func UpdateReview(c *gin.Context) {
 
 	updateFields := bson.M{"updatedAt": time.Now()}
 	if req.Rating != nil {
+		if *req.Rating < 1 || *req.Rating > 5 {
+			c.JSON(http.StatusBadRequest, gin.H{"message": "Rating must be between 1 and 5"})
+			return
+		}
 		review.Rating = *req.Rating
 		updateFields["rating"] = *req.Rating
 	}
 	if req.Comment != nil {
-		review.Comment = *req.Comment
-		updateFields["comment"] = *req.Comment
+		cleanComment := strings.TrimSpace(*req.Comment)
+		review.Comment = cleanComment
+		updateFields["comment"] = cleanComment
 	}
 
 	_, _ = config.GetCollection("reviews").UpdateOne(ctx, bson.M{"_id": reviewOID}, bson.M{"$set": updateFields})

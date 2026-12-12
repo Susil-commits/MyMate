@@ -63,6 +63,10 @@ func ValidatePromoCode(c *gin.Context) {
 	}
 
 	codeUpper := strings.ToUpper(strings.TrimSpace(req.Code))
+	if codeUpper == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Promo code cannot be empty"})
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -95,6 +99,14 @@ func CreatePromoCode(c *gin.Context) {
 	}
 
 	codeUpper := strings.ToUpper(strings.TrimSpace(req.Code))
+	if codeUpper == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Promo code cannot be empty"})
+		return
+	}
+	if !req.ExpiryDate.After(time.Now()) {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Expiry date must be in the future"})
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 

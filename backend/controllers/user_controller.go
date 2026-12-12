@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"mymate-backend/config"
@@ -32,20 +33,38 @@ func UpdateUserProfile(c *gin.Context) {
 	}
 	user := userObj.(*models.User)
 
-	name := c.PostForm("name")
-	phone := c.PostForm("phone")
-	locality := c.PostForm("locality")
+	var name, phone, locality string
+	if strings.Contains(c.ContentType(), "application/json") {
+		var body struct {
+			Name     string `json:"name"`
+			Phone    string `json:"phone"`
+			Locality string `json:"locality"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid profile JSON payload"})
+			return
+		}
+		name = strings.TrimSpace(body.Name)
+		phone = strings.TrimSpace(body.Phone)
+		locality = strings.TrimSpace(body.Locality)
+	} else {
+		name = strings.TrimSpace(c.PostForm("name"))
+		phone = strings.TrimSpace(c.PostForm("phone"))
+		locality = strings.TrimSpace(c.PostForm("locality"))
+	}
 
 	avatar := user.Avatar
-	if url, publicID, status, upErr := utils.SaveValidatedUpload(
-		c, "avatar", "uploads/mymate/avatars", user.ID.Hex(), utils.DefaultImageExtensions, 5*1024*1024,
-	); upErr != nil {
-		c.JSON(status, gin.H{"message": upErr.Error()})
-		return
-	} else if url != "" {
-		avatar = models.ImageRef{
-			URL:      url,
-			PublicID: publicID,
+	if !strings.Contains(c.ContentType(), "application/json") {
+		if url, publicID, status, upErr := utils.SaveValidatedUpload(
+			c, "avatar", "uploads/mymate/avatars", user.ID.Hex(), utils.DefaultImageExtensions, 5*1024*1024,
+		); upErr != nil {
+			c.JSON(status, gin.H{"message": upErr.Error()})
+			return
+		} else if url != "" {
+			avatar = models.ImageRef{
+				URL:      url,
+				PublicID: publicID,
+			}
 		}
 	}
 
@@ -150,7 +169,6 @@ func ChangePassword(c *gin.Context) {
 	utils.SetTokenCookie(c, token)
 
 	c.JSON(http.StatusOK, gin.H{
-		"token":   token,
 		"message": "Password changed successfully",
 	})
 }
