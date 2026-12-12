@@ -20,12 +20,35 @@ type CachedIdempotencyResponse struct {
 }
 
 var (
-	memIdempotency sync.Map
+	memIdempotency   sync.Map
+	memIdempotencyMu sync.Mutex
 )
 
 type memItem struct {
+	inFlight  bool
 	response  CachedIdempotencyResponse
 	expiresAt time.Time
+}
+
+func sweepExpiredMemIdempotency() {
+	now := time.Now()
+	count := 0
+	memIdempotency.Range(func(k, v interface{}) bool {
+		count++
+		if item, ok := v.(memItem); ok && now.After(item.expiresAt) {
+			memIdempotency.Delete(k)
+		}
+		return true
+	})
+	if count > 5000 {
+		// Safety cap: evict oldest entries if map grows unbounded under memory mode
+		evicted := 0
+		memIdempotency.Range(func(k, _ interface{}) bool {
+			memIdempotency.Delete(k)
+			evicted++
+			return evicted < 1000
+		})
+	}
 }
 
 func Idempotency() gin.HandlerFunc {
@@ -59,38 +82,54 @@ func Idempotency() gin.HandlerFunc {
 		}
 		cacheKey := "idempotency:" + userID + ":" + key
 
-		// 1. Try Redis first if available
-		if config.RedisClient != nil {
+		useRedis := config.RedisClient != nil
+		// 1. Try Redis first with atomic SetNX lock
+		if useRedis {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-
-			val, err := config.RedisClient.Get(ctx, cacheKey).Result()
-			if err == nil && val != "" {
-				if val == "IN_FLIGHT" {
-					c.AbortWithStatusJSON(http.StatusConflict, gin.H{
-						"message": "A request with this idempotency key is currently in progress",
-					})
-					return
-				}
-				var cached CachedIdempotencyResponse
-				if json.Unmarshal([]byte(val), &cached) == nil {
-					for hKey, hVal := range cached.Headers {
-						c.Header(hKey, hVal)
+			acquired, err := config.RedisClient.SetNX(ctx, cacheKey, "IN_FLIGHT", 30*time.Second).Result()
+			if err != nil {
+				cancel()
+				useRedis = false
+			} else if !acquired {
+				val, getErr := config.RedisClient.Get(ctx, cacheKey).Result()
+				cancel()
+				if getErr == nil && val != "" {
+					if val == "IN_FLIGHT" {
+						c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+							"message": "A request with this idempotency key is currently in progress",
+						})
+						return
 					}
-					c.Header("X-Idempotent-Replay", "true")
-					c.String(cached.StatusCode, cached.Body)
-					c.Abort()
-					return
+					var cached CachedIdempotencyResponse
+					if json.Unmarshal([]byte(val), &cached) == nil {
+						for hKey, hVal := range cached.Headers {
+							c.Header(hKey, hVal)
+						}
+						c.Header("X-Idempotent-Replay", "true")
+						c.String(cached.StatusCode, cached.Body)
+						c.Abort()
+						return
+					}
 				}
+			} else {
+				cancel()
 			}
+		}
 
-			// Acquire 30-second in-flight lock
-			_ = config.RedisClient.Set(ctx, cacheKey, "IN_FLIGHT", 30*time.Second).Err()
-		} else {
-			// 2. Fall back to in-memory idempotency cache
+		if !useRedis {
+			// 2. Fall back to atomic in-memory idempotency cache with in-flight lock
+			memIdempotencyMu.Lock()
+			sweepExpiredMemIdempotency()
 			if item, ok := memIdempotency.Load(cacheKey); ok {
 				m := item.(memItem)
 				if time.Now().Before(m.expiresAt) {
+					memIdempotencyMu.Unlock()
+					if m.inFlight {
+						c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+							"message": "A request with this idempotency key is currently in progress",
+						})
+						return
+					}
 					for hKey, hVal := range m.response.Headers {
 						c.Header(hKey, hVal)
 					}
@@ -101,14 +140,33 @@ func Idempotency() gin.HandlerFunc {
 				}
 				memIdempotency.Delete(cacheKey)
 			}
+			memIdempotency.Store(cacheKey, memItem{
+				inFlight:  true,
+				expiresAt: time.Now().Add(30 * time.Second),
+			})
+			memIdempotencyMu.Unlock()
 		}
 
 		blw := &bodyLogWriter{body: bytes.NewBufferString(""), ResponseWriter: c.Writer}
 		c.Writer = blw
 
+		completed := false
+		defer func() {
+			if !completed {
+				if useRedis && config.RedisClient != nil {
+					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					_ = config.RedisClient.Del(ctx, cacheKey).Err()
+					cancel()
+				} else {
+					memIdempotency.Delete(cacheKey)
+				}
+			}
+		}()
+
 		c.Next()
 
 		if c.Writer.Status() >= 200 && c.Writer.Status() < 300 {
+			completed = true
 			bodyStr := blw.body.String()
 			headers := make(map[string]string)
 			for k, v := range c.Writer.Header() {
@@ -123,21 +181,18 @@ func Idempotency() gin.HandlerFunc {
 				Headers:    headers,
 			}
 
-			if config.RedisClient != nil {
+			if useRedis && config.RedisClient != nil {
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				defer cancel()
 				bytesData, _ := json.Marshal(cached)
 				_ = config.RedisClient.Set(ctx, cacheKey, string(bytesData), 24*time.Hour).Err()
+				cancel()
 			} else {
 				memIdempotency.Store(cacheKey, memItem{
+					inFlight:  false,
 					response:  cached,
 					expiresAt: time.Now().Add(24 * time.Hour),
 				})
 			}
-		} else if config.RedisClient != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_ = config.RedisClient.Del(ctx, cacheKey).Err()
 		}
 	}
 }

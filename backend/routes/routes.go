@@ -147,10 +147,9 @@ func SetupRoutes(r *gin.Engine) {
 	r.POST("/api/v1/payments/webhook", controllers.VerifyWebhook)
 	r.POST("/api/payments/webhook", controllers.VerifyWebhook)
 
-	// Socket.IO handlers
-	socketHandler := socket.Handler()
-	r.GET("/socket.io/*any", socketHandler)
-	r.POST("/socket.io/*any", socketHandler)
+	// Native WebSocket Endpoint (/ws)
+	wsHandler := socket.Handler()
+	r.GET("/ws", wsHandler)
 
 	// API Endpoints: Mount on both /api/v1 and /api for 100% backward compatibility
 	v1Group := r.Group("/api/v1")
@@ -207,9 +206,9 @@ func registerEndpoints(rg *gin.RouterGroup) {
 	// /drivers
 	drivers := rg.Group("/drivers")
 	{
-		drivers.GET("", controllers.GetDrivers)
-		drivers.GET("/", controllers.GetDrivers)
-		drivers.GET("/stats", controllers.GetPublicStats)
+		drivers.GET("", middleware.CacheMiddleware("drivers", 15), controllers.GetDrivers)
+		drivers.GET("/", middleware.CacheMiddleware("drivers", 15), controllers.GetDrivers)
+		drivers.GET("/stats", middleware.CacheMiddleware("stats", 30), controllers.GetPublicStats)
 		drivers.GET("/radar", controllers.GetNearbyDriversRadar)
 		drivers.GET("/shifts", middleware.Protect(), middleware.AuthorizeDriver(), controllers.GetDriverShifts)
 		drivers.GET("/wallet", middleware.Protect(), middleware.AuthorizeDriver(), controllers.GetDriverWallet)
@@ -244,7 +243,7 @@ func registerEndpoints(rg *gin.RouterGroup) {
 		reviews.GET("/driver/:driverId", controllers.GetDriverReviews)
 		reviews.GET("/booking/:bookingId", middleware.Protect(), controllers.GetBookingReview)
 		reviews.PUT("/:id", middleware.Protect(), middleware.AuthorizeUser(), controllers.UpdateReview)
-		reviews.DELETE("/:id", middleware.Protect(), middleware.AuthorizeUser(), controllers.DeleteReview)
+		reviews.DELETE("/:id", middleware.Protect(), controllers.DeleteReview)
 	}
 
 	// /payments
@@ -293,6 +292,7 @@ func registerEndpoints(rg *gin.RouterGroup) {
 	{
 		twoFA.POST("/generate", middleware.Protect(), controllers.Generate2FA)
 		twoFA.POST("/enable", middleware.Protect(), controllers.Enable2FA)
+		twoFA.POST("/disable", middleware.Protect(), controllers.Disable2FA)
 		twoFA.POST("/verify-login", middleware.TwoFactorLimiter(), controllers.Verify2FALogin)
 	}
 
@@ -350,13 +350,14 @@ func registerEndpoints(rg *gin.RouterGroup) {
 
 	// /corporate (B2B Fleet & Organization Management)
 	corp := rg.Group("/corporate")
+	corp.Use(middleware.Protect(), middleware.AuthorizeUser())
 	{
-		corp.POST("/organization", middleware.Protect(), controllers.CreateOrganization)
-		corp.GET("/organization", middleware.Protect(), controllers.GetMyOrganization)
-		corp.POST("/organization/members", middleware.Protect(), controllers.AddCorporateMember)
-		corp.GET("/organization/invoice", middleware.Protect(), controllers.GetCorporateMonthlyTaxInvoice)
-		corp.POST("/organization/shifts", middleware.Protect(), controllers.CreateShiftRoster)
-		corp.GET("/organization/shifts", middleware.Protect(), controllers.GetOrganizationShifts)
-		corp.PUT("/organization/shifts/:id/cancel", middleware.Protect(), controllers.CancelShiftRoster)
+		corp.POST("/organization", controllers.CreateOrganization)
+		corp.GET("/organization", controllers.GetMyOrganization)
+		corp.POST("/organization/members", controllers.AddCorporateMember)
+		corp.GET("/organization/invoice", controllers.GetCorporateMonthlyTaxInvoice)
+		corp.POST("/organization/shifts", controllers.CreateShiftRoster)
+		corp.GET("/organization/shifts", controllers.GetOrganizationShifts)
+		corp.PUT("/organization/shifts/:id/cancel", controllers.CancelShiftRoster)
 	}
 }

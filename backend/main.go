@@ -47,11 +47,13 @@ func main() {
 	config.InitKafka()
 	defer config.StopKafka()
 
-	// 5. Initialize Socket.IO Server
+	// 5. Initialize Native WebSocket Cluster Hub
 	socket.InitSocket()
+	defer socket.StopSocket()
 
-	// 6. Start Cron Jobs (e.g. auto-cancelling stale pending bookings)
+	// 6. Start Cron Jobs (leader-elected via Redis distributed lock)
 	utils.StartCronJobs()
+	defer utils.StopCronJobs()
 
 	// 7. Setup Gin HTTP Engine
 	if cfg.AppEnv == "production" {
@@ -61,6 +63,11 @@ func main() {
 	}
 
 	r := gin.New()
+	if len(cfg.TrustedProxies) > 0 {
+		_ = r.SetTrustedProxies(cfg.TrustedProxies)
+	} else {
+		_ = r.SetTrustedProxies(nil)
+	}
 
 	// Mount all routes, structured logger, telemetry, and handlers
 	routes.SetupRoutes(r)

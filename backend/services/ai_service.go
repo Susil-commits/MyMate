@@ -92,14 +92,15 @@ func SanitizeConversationHistory(history []ChatHistoryItem, currentMessage strin
 	return contents, safe
 }
 
+var sharedAIClient = &http.Client{Timeout: 15 * time.Second}
+
 func CallGeminiCascade(contents []map[string]interface{}, systemPrompt string) (string, error) {
-	apiKey := config.AppConfig.GeminiAPIKey
-	if apiKey == "" {
+	if config.AppConfig == nil || config.AppConfig.GeminiAPIKey == "" {
 		return "", fmt.Errorf("gemini api key not configured")
 	}
+	apiKey := config.AppConfig.GeminiAPIKey
 
-	models := []string{"gemini-1.5-flash-latest", "gemini-1.5-flash", "gemini-pro"}
-	client := &http.Client{Timeout: 15 * time.Second}
+	models := []string{"gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"}
 
 	for _, model := range models {
 		url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, apiKey)
@@ -112,15 +113,17 @@ func CallGeminiCascade(contents []map[string]interface{}, systemPrompt string) (
 		}
 
 		b, _ := json.Marshal(reqBody)
-		resp, err := client.Post(url, "application/json", bytes.NewBuffer(b))
+		resp, err := sharedAIClient.Post(url, "application/json", bytes.NewBuffer(b))
 		if err != nil {
 			log.Printf("[Gemini Warning] Model %s request error: %v", model, err)
 			continue
 		}
-		defer resp.Body.Close()
 
-		if resp.StatusCode == http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		statusCode := resp.StatusCode
+		_ = resp.Body.Close()
+
+		if readErr == nil && statusCode == http.StatusOK {
 			var geminiResp struct {
 				Candidates []struct {
 					Content struct {
@@ -172,15 +175,15 @@ func GetLocalPlatformResponse(query string) string {
 	}
 
 	if strings.Contains(q, "safety") || strings.Contains(q, "sos") || strings.Contains(q, "emergency") || strings.Contains(q, "track") {
-		return "🛡️ **Safety & Security on MyMate:**\n\n- **24/7 SOS Alert:** Instantly broadcasts location alerts via SMS and email to your emergency contacts and admin team.\n- **Live GPS Tracking:** Real-time WebSockets telemetry.\n- **OTP Ride Verification:** Prevents unauthorized driver handoffs."
+		return "🛡️ **Safety & Security on MyMate:**\n\n- **24/7 SOS Alert:** Instantly broadcasts your live GPS coordinates and trip telemetry to the MyMate Operations & Security Desk via real-time WebSocket dispatch.\n- **Live GPS Tracking:** Real-time WebSocket telemetry on an interactive map.\n- **Start-Trip 4-Digit OTP:** Prevents unauthorized driver handoffs before trip start."
 	}
 
 	if strings.Contains(q, "pay") || strings.Contains(q, "payment") || strings.Contains(q, "wallet") || strings.Contains(q, "upi") || strings.Contains(q, "razorpay") || strings.Contains(q, "card") {
-		return "💳 **Payments & Wallet:**\n\n- **Razorpay Integration:** Supports UPI (GPay, PhonePe, Paytm), Credit/Debit Cards, and Net Banking.\n- **MyMate Wallet:** Pre-load funds for 1-tap instant booking checkouts.\n- **Invoices:** Automated GST-compliant digital invoices for every ride."
+		return "💳 **Payments & Wallet:**\n\n- **Razorpay Integration:** Supports UPI (GPay, PhonePe, Paytm), Credit/Debit Cards, and Net Banking.\n- **MyMate Wallet:** Pre-load funds for 1-tap instant booking checkouts.\n- **Escrow & Invoices:** Driver earnings settle upon trip completion (90% partner share), with automated PDF invoices for every completed trip."
 	}
 
 	if strings.Contains(q, "cancel") || strings.Contains(q, "refund") || strings.Contains(q, "cancellation") {
-		return "🔄 **Cancellation & Refund Policy:**\n\n- **Free Cancellation:** Cancel within 5 minutes of booking creation at zero charge.\n- **En-Route Cancellation:** A minimal fee applies if the driver has already traveled towards pickup.\n- **Instant Refunds:** Eligible refunds are credited directly to your MyMate Wallet."
+		return "🔄 **Cancellation & Refund Policy:**\n\n- **Pending / Accepted Bookings:** Can be cancelled before trip start.\n- **Automatic Wallet Refund:** Paid bookings cancelled before trip start are refunded automatically to your MyMate Wallet (or via Razorpay gateway)."
 	}
 
 	if strings.Contains(q, "tech stack") || strings.Contains(q, "architecture") || strings.Contains(q, "design") || strings.Contains(q, "built") || strings.Contains(q, "backend") || strings.Contains(q, "frontend") {

@@ -75,11 +75,19 @@ func createLimiter(prefix string, limit int, window time.Duration, mem *memoryLi
 			ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 			defer cancel()
 
-			count, err := config.RedisClient.Incr(ctx, key).Result()
+			const rlLua = `
+local current = redis.call("INCR", KEYS[1])
+if current == 1 then
+  redis.call("EXPIRE", KEYS[1], tonumber(ARGV[1]))
+end
+return current
+`
+			ttlSec := int64(window.Seconds())
+			if ttlSec < 1 {
+				ttlSec = 1
+			}
+			count, err := config.RedisClient.Eval(ctx, rlLua, []string{key}, ttlSec).Int64()
 			if err == nil {
-				if count == 1 {
-					config.RedisClient.Expire(ctx, key, window)
-				}
 				if count > int64(limit) {
 					c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 						"message": "Too many requests. Please try again later.",

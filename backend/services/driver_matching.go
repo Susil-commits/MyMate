@@ -41,8 +41,35 @@ func ScoreDriver(c DriverCandidate, distWeight, ratingWeight, acceptWeight, idle
 		(idleWeight * c.IdleMinutes)
 }
 
+func computeDriverMetrics(d models.Driver) (acceptRate float64, idleMins float64) {
+	acceptRate = 85.0
+	if d.TotalOffers > 0 {
+		acceptRate = math.Min(100.0, (float64(d.AcceptedOffers)/float64(d.TotalOffers))*100.0)
+	}
+	idleMins = 15.0
+	if d.LastTripCompletedAt != nil && !d.LastTripCompletedAt.IsZero() {
+		mins := time.Since(*d.LastTripCompletedAt).Minutes()
+		if mins >= 0 {
+			idleMins = math.Min(120.0, mins)
+		}
+	}
+	return acceptRate, idleMins
+}
+
 func FindBestDrivers(userLat, userLng float64, limit int) []DriverCandidate {
 	cfg := config.AppConfig
+	if cfg == nil {
+		cfg = &config.Config{
+			AIWeightDistance:   2,
+			AIWeightRating:     10,
+			AIWeightAcceptRate: 0.5,
+			AIWeightIdle:       1,
+		}
+	}
+	if config.DB == nil {
+		return []DriverCandidate{}
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -63,21 +90,23 @@ func FindBestDrivers(userLat, userLng float64, limit int) []DriverCandidate {
 
 			if len(dOIDs) > 0 {
 				cursor, dErr := config.DB.Collection("drivers").Find(ctx, bson.M{
-					"_id":       bson.M{"$in": dOIDs},
-					"kycStatus": "approved",
-					"isActive":  true,
-					"deletedAt": nil,
+					"_id":          bson.M{"$in": dOIDs},
+					"kycStatus":    "approved",
+					"isActive":     true,
+					"availability": "available",
+					"deletedAt":    nil,
 				})
 				if dErr == nil {
 					var drivers []models.Driver
 					if cursor.All(ctx, &drivers) == nil {
 						for _, d := range drivers {
+							ar, idle := computeDriverMetrics(d)
 							candidates = append(candidates, DriverCandidate{
 								DriverID:          d.ID.Hex(),
 								DistanceKm:        distMap[d.ID.Hex()],
 								Rating:            d.AverageRating,
-								AcceptRatePercent: 85,
-								IdleMinutes:       15,
+								AcceptRatePercent: ar,
+								IdleMinutes:       idle,
 							})
 						}
 					}
@@ -87,7 +116,7 @@ func FindBestDrivers(userLat, userLng float64, limit int) []DriverCandidate {
 		}
 	}
 
-	// Tier 2: Attempt MongoDB $geoNear aggregation if Redis returned empty
+	// Tier 2: Attempt MongoDB $geoNear aggregation within 25km if Redis returned empty
 	if len(candidates) == 0 {
 		pipeline := mongo.Pipeline{
 			bson.D{{Key: "$geoNear", Value: bson.D{
@@ -96,10 +125,12 @@ func FindBestDrivers(userLat, userLng float64, limit int) []DriverCandidate {
 					{Key: "coordinates", Value: []float64{userLng, userLat}},
 				}},
 				{Key: "distanceField", Value: "distanceMeters"},
+				{Key: "maxDistance", Value: 25000.0},
 				{Key: "spherical", Value: true},
 				{Key: "query", Value: bson.D{
 					{Key: "kycStatus", Value: "approved"},
 					{Key: "isActive", Value: true},
+					{Key: "availability", Value: "available"},
 					{Key: "deletedAt", Value: nil},
 				}},
 			}}},
@@ -110,20 +141,28 @@ func FindBestDrivers(userLat, userLng float64, limit int) []DriverCandidate {
 		if err == nil {
 			defer cursor.Close(ctx)
 			var results []struct {
-				ID             bson.ObjectID   `bson:"_id"`
-				Location       models.GeoPoint `bson:"location"`
-				AverageRating  float64         `bson:"averageRating"`
-				DistanceMeters float64         `bson:"distanceMeters"`
+				ID                  bson.ObjectID   `bson:"_id"`
+				Location            models.GeoPoint `bson:"location"`
+				AverageRating       float64         `bson:"averageRating"`
+				TotalOffers         int             `bson:"totalOffers"`
+				AcceptedOffers      int             `bson:"acceptedOffers"`
+				LastTripCompletedAt *time.Time      `bson:"lastTripCompletedAt"`
+				DistanceMeters      float64         `bson:"distanceMeters"`
 			}
 			if err := cursor.All(ctx, &results); err == nil && len(results) > 0 {
 				for _, r := range results {
 					distKm := math.Round((r.DistanceMeters/1000.0)*100) / 100
+					ar, idle := computeDriverMetrics(models.Driver{
+						TotalOffers:         r.TotalOffers,
+						AcceptedOffers:      r.AcceptedOffers,
+						LastTripCompletedAt: r.LastTripCompletedAt,
+					})
 					candidates = append(candidates, DriverCandidate{
 						DriverID:          r.ID.Hex(),
 						DistanceKm:        distKm,
 						Rating:            r.AverageRating,
-						AcceptRatePercent: 85,
-						IdleMinutes:       15,
+						AcceptRatePercent: ar,
+						IdleMinutes:       idle,
 					})
 				}
 			}
@@ -135,6 +174,7 @@ func FindBestDrivers(userLat, userLng float64, limit int) []DriverCandidate {
 		filter := bson.D{
 			{Key: "kycStatus", Value: "approved"},
 			{Key: "isActive", Value: true},
+			{Key: "availability", Value: "available"},
 			{Key: "deletedAt", Value: nil},
 		}
 		fallbackOpts := options.Find().SetLimit(100)
@@ -146,17 +186,18 @@ func FindBestDrivers(userLat, userLng float64, limit int) []DriverCandidate {
 			for _, d := range drivers {
 				dLat := userLat
 				dLng := userLng
-				if len(d.Location.Coordinates) == 2 {
+				if len(d.Location.Coordinates) == 2 && (d.Location.Coordinates[0] != 0 || d.Location.Coordinates[1] != 0) {
 					dLng = d.Location.Coordinates[0]
 					dLat = d.Location.Coordinates[1]
 				}
 				dist := HaversineKm(userLat, userLng, dLat, dLng)
+				ar, idle := computeDriverMetrics(d)
 				candidates = append(candidates, DriverCandidate{
 					DriverID:          d.ID.Hex(),
 					DistanceKm:        math.Round(dist*100) / 100,
 					Rating:            d.AverageRating,
-					AcceptRatePercent: 85,
-					IdleMinutes:       10,
+					AcceptRatePercent: ar,
+					IdleMinutes:       idle,
 				})
 			}
 		}

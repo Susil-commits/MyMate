@@ -1,8 +1,16 @@
 package services
 
 import (
+	"encoding/base64"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
+
+	"mymate-backend/config"
 )
 
 type KycResult struct {
@@ -10,6 +18,7 @@ type KycResult struct {
 	Confidence             int      `json:"confidence"`
 	IsValid                bool     `json:"isValid"`
 	Flags                  []string `json:"flags"`
+	Method                 string   `json:"method,omitempty"`
 }
 
 var licenseRegexes = []*regexp.Regexp{
@@ -45,5 +54,93 @@ func ValidateLicenseNumber(raw string) KycResult {
 		Confidence:             confidence,
 		IsValid:                extracted != "",
 		Flags:                  flags,
+		Method:                 "pattern",
 	}
+}
+
+// InspectLicenseDocument attempts Gemini Vision OCR on the uploaded license document URL or local path,
+// and falls back cleanly to regex pattern extraction if vision OCR is unavailable.
+func InspectLicenseDocument(imageURL string) KycResult {
+	if config.AppConfig != nil && config.AppConfig.GeminiAPIKey != "" && imageURL != "" {
+		imgBytes, mimeType := loadDocumentBytes(imageURL)
+		if len(imgBytes) > 0 && mimeType != "" {
+			b64 := base64.StdEncoding.EncodeToString(imgBytes)
+			contents := []map[string]interface{}{
+				{
+					"role": "user",
+					"parts": []map[string]interface{}{
+						{
+							"text": "Extract the Indian Driving Licence number from this document image (format like MH0220180012345 or DL-04-2019-1234567). Return ONLY the extracted licence number or NONE if unreadable.",
+						},
+						{
+							"inline_data": map[string]string{
+								"mime_type": mimeType,
+								"data":      b64,
+							},
+						},
+					},
+				},
+			}
+
+			ocrText, err := CallGeminiCascade(contents, "You are an accurate Indian Driving Licence OCR extractor.")
+			if err == nil && ocrText != "" {
+				res := ValidateLicenseNumber(ocrText)
+				res.Method = "gemini_vision"
+				if res.IsValid {
+					res.Confidence = 95
+				}
+				return res
+			}
+		}
+	}
+
+	res := ValidateLicenseNumber(imageURL)
+	if !res.IsValid {
+		res.Flags = append(res.Flags, "MANUAL_REVIEW_REQUIRED")
+	}
+	return res
+}
+
+func loadDocumentBytes(imageURL string) ([]byte, string) {
+	const maxDocSize = 5 * 1024 * 1024
+
+	// 1. Local /uploads/... file path
+	if strings.HasPrefix(imageURL, "/uploads/") {
+		cleanRel := filepath.Clean(strings.TrimPrefix(imageURL, "/"))
+		if strings.HasPrefix(cleanRel, "uploads") {
+			if data, err := os.ReadFile(cleanRel); err == nil && len(data) <= maxDocSize {
+				return data, http.DetectContentType(data)
+			}
+		}
+		return nil, ""
+	}
+
+	// 2. Remote HTTPS URL (e.g., Cloudinary)
+	if strings.HasPrefix(imageURL, "https://") || strings.HasPrefix(imageURL, "http://") {
+		client := &http.Client{Timeout: 8 * time.Second}
+		resp, err := client.Get(imageURL)
+		if err != nil {
+			return nil, ""
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, ""
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, maxDocSize))
+		if err != nil || len(data) == 0 {
+			return nil, ""
+		}
+		mime := resp.Header.Get("Content-Type")
+		if mime == "" || mime == "application/octet-stream" {
+			mime = http.DetectContentType(data)
+		}
+		if idx := strings.Index(mime, ";"); idx != -1 {
+			mime = strings.TrimSpace(mime[:idx])
+		}
+		if strings.HasPrefix(mime, "image/") || mime == "application/pdf" {
+			return data, mime
+		}
+	}
+
+	return nil, ""
 }

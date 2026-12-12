@@ -101,13 +101,17 @@ func Protect() gin.HandlerFunc {
 			var admin models.Admin
 			err := config.DB.Collection("admins").FindOne(ctx, bson.D{{Key: "_id", Value: objID}}).Decode(&admin)
 			if err != nil {
-				// Allow fallback to static admin token if configured
-				admin = models.Admin{ID: objID, Role: "admin"}
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"message": "Admin account not found"})
+				return
+			}
+			if claims.TV != admin.TokenVersion {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"message": "Session expired. Please log in again."})
+				return
 			}
 			c.Set("admin", &admin)
 			c.Set("userRole", "admin")
-			c.Set("userID", objID)
-			c.Set("userId", objID)
+			c.Set("userID", admin.ID)
+			c.Set("userId", admin.ID)
 		} else {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"message": "Unknown role"})
 			return
@@ -189,7 +193,8 @@ func OptionalAuth() gin.HandlerFunc {
 
 				if claims.Role == "user" {
 					var user models.User
-					if err := config.DB.Collection("users").FindOne(ctx, bson.D{{Key: "_id", Value: objID}}).Decode(&user); err == nil {
+					if err := config.DB.Collection("users").FindOne(ctx, bson.D{{Key: "_id", Value: objID}}).Decode(&user); err == nil &&
+						claims.TV == user.TokenVersion && user.DeletedAt == nil && user.IsActive {
 						c.Set("user", &user)
 						c.Set("userRole", "user")
 						c.Set("userID", user.ID)
@@ -197,17 +202,22 @@ func OptionalAuth() gin.HandlerFunc {
 					}
 				} else if claims.Role == "driver" {
 					var driver models.Driver
-					if err := config.DB.Collection("drivers").FindOne(ctx, bson.D{{Key: "_id", Value: objID}}).Decode(&driver); err == nil {
+					if err := config.DB.Collection("drivers").FindOne(ctx, bson.D{{Key: "_id", Value: objID}}).Decode(&driver); err == nil &&
+						claims.TV == driver.TokenVersion && driver.DeletedAt == nil && (driver.KycStatus != "approved" || driver.IsActive) {
 						c.Set("driver", &driver)
 						c.Set("userRole", "driver")
 						c.Set("userID", driver.ID)
 						c.Set("userId", driver.ID)
 					}
 				} else if claims.Role == "admin" {
-					c.Set("admin", &models.Admin{ID: objID, Role: "admin"})
-					c.Set("userRole", "admin")
-					c.Set("userID", objID)
-					c.Set("userId", objID)
+					var admin models.Admin
+					if err := config.DB.Collection("admins").FindOne(ctx, bson.D{{Key: "_id", Value: objID}}).Decode(&admin); err == nil &&
+						claims.TV == admin.TokenVersion {
+						c.Set("admin", &admin)
+						c.Set("userRole", "admin")
+						c.Set("userID", admin.ID)
+						c.Set("userId", admin.ID)
+					}
 				}
 			}
 		}
