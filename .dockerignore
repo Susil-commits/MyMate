@@ -1,0 +1,16 @@
+.git
+.github
+node_modules
+frontend/node_modules
+frontend/dist
+**/.env
+**/.env.*
+!backend/.env.example
+!frontend/.env.example
+**/*.log
+backend/server
+backend/server.exe
+backend/coverage.txt
+backend/uploads/*
+playwright-report
+test-results

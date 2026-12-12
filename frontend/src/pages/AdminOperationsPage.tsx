@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, FormEvent } from "react";
 import { Link } from "react-router-dom";
 import api from "../api/axios";
 import { useSocket } from "../context/SocketContext";
@@ -13,7 +13,13 @@ import {
   HiLocationMarker,
   HiPhone,
   HiShieldCheck,
+  HiTag,
+  HiClipboardList,
+  HiPlus,
+  HiSearch,
 } from "react-icons/hi";
+import StatusBadge from "../components/StatusBadge";
+import EmptyState from "../components/EmptyState";
 
 interface Incident {
   id: string;
@@ -53,9 +59,33 @@ interface PayoutRequest {
   processedAt?: string;
 }
 
+interface PromoCode {
+  _id: string;
+  code: string;
+  discountPercentage: number;
+  maxDiscount: number;
+  expiryDate: string;
+  usageLimit?: number | null;
+  usedCount: number;
+  isActive: boolean;
+  createdAt: string;
+}
+
+interface AuditLogEntry {
+  _id: string;
+  user?: string;
+  userType: string;
+  action: string;
+  details?: unknown;
+  ipAddress?: string;
+  createdAt: string;
+}
+
+type OpsTab = "sos" | "payouts" | "promos" | "audit";
+
 export default function AdminOperationsPage() {
   const { socket, isConnected } = useSocket() || {};
-  const [activeTab, setActiveTab] = useState<"sos" | "payouts">("sos");
+  const [activeTab, setActiveTab] = useState<OpsTab>("sos");
 
   // Incidents state
   const [incidents, setIncidents] = useState<Incident[]>([]);
@@ -71,10 +101,29 @@ export default function AdminOperationsPage() {
   const [rejectReasonByPayout, setRejectReasonByPayout] = useState<Record<string, string>>({});
   const [updatingPayoutId, setUpdatingPayoutId] = useState<string | null>(null);
 
+  // Promo codes state
+  const [promos, setPromos] = useState<PromoCode[]>([]);
+  const [loadingPromos, setLoadingPromos] = useState(false);
+  const [creatingPromo, setCreatingPromo] = useState(false);
+  const [promoForm, setPromoForm] = useState({
+    code: "",
+    discountPercentage: "15",
+    maxDiscount: "250",
+    expiryDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+    usageLimit: "",
+  });
+
+  // Audit logs state
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [loadingAudit, setLoadingAudit] = useState(false);
+  const [auditQuery, setAuditQuery] = useState("");
+
   const fetchIncidents = useCallback(async () => {
     setLoadingIncidents(true);
     try {
-      const qs = incidentFilter ? `?status=${encodeURIComponent(incidentFilter)}&limit=50` : "?limit=50";
+      const qs = incidentFilter
+        ? `?status=${encodeURIComponent(incidentFilter)}&limit=50`
+        : "?limit=50";
       const { data } = await api.get(`/admin/incidents${qs}`);
       setIncidents(data.incidents || []);
     } catch {
@@ -87,7 +136,9 @@ export default function AdminOperationsPage() {
   const fetchPayouts = useCallback(async () => {
     setLoadingPayouts(true);
     try {
-      const qs = payoutFilter ? `?status=${encodeURIComponent(payoutFilter)}&limit=50` : "?limit=50";
+      const qs = payoutFilter
+        ? `?status=${encodeURIComponent(payoutFilter)}&limit=50`
+        : "?limit=50";
       const { data } = await api.get(`/admin/payouts${qs}`);
       setPayouts(data.payouts || []);
     } catch {
@@ -97,6 +148,30 @@ export default function AdminOperationsPage() {
     }
   }, [payoutFilter]);
 
+  const fetchPromos = useCallback(async () => {
+    setLoadingPromos(true);
+    try {
+      const { data } = await api.get("/promos");
+      setPromos(data.promos || []);
+    } catch {
+      toast.error("Failed to fetch promo codes");
+    } finally {
+      setLoadingPromos(false);
+    }
+  }, []);
+
+  const fetchAuditLogs = useCallback(async () => {
+    setLoadingAudit(true);
+    try {
+      const { data } = await api.get("/admin/audit-logs");
+      setAuditLogs(data?.data?.logs || data?.logs || []);
+    } catch {
+      toast.error("Failed to fetch administrative audit logs");
+    } finally {
+      setLoadingAudit(false);
+    }
+  }, []);
+
   useEffect(() => {
     fetchIncidents();
   }, [fetchIncidents]);
@@ -105,11 +180,19 @@ export default function AdminOperationsPage() {
     fetchPayouts();
   }, [fetchPayouts]);
 
-  // Real-time SOS Emergency Stream subscribed to admin_incidents room
+  useEffect(() => {
+    if (activeTab === "promos") {
+      fetchPromos();
+    } else if (activeTab === "audit") {
+      fetchAuditLogs();
+    }
+  }, [activeTab, fetchPromos, fetchAuditLogs]);
+
+  // Real-time SOS Emergency Stream subscribed via WebSocket hub
   useEffect(() => {
     if (!socket) return;
 
-    const handleEmergencyAlert = (payload: any) => {
+    const handleEmergencyAlert = (payload: { reason?: string; riderName?: string }) => {
       toast.error(
         `SOS ALERT: ${payload.reason || "Emergency"} (${payload.riderName || "Trip"})`,
         { duration: 10000 }
@@ -134,8 +217,11 @@ export default function AdminOperationsPage() {
       await api.put(`/admin/incidents/${incidentId}/resolve`, { status, adminNotes });
       toast.success(`Incident marked as ${status}`);
       fetchIncidents();
-    } catch (err: any) {
-      toast.error(err.response?.data?.message || "Failed to update incident");
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+        "Failed to update incident";
+      toast.error(msg);
     } finally {
       setUpdatingIncidentId(null);
     }
@@ -151,30 +237,99 @@ export default function AdminOperationsPage() {
       await api.put(`/admin/payouts/${payoutId}/status`, { status, failureReason });
       toast.success(
         status === "processed"
-          ? "Payout approved & disbursed"
-          : "Payout rejected & amount refunded to driver wallet"
+          ? "Payout approved and disbursed"
+          : "Payout rejected and amount refunded to driver wallet"
       );
       fetchPayouts();
-    } catch (err: any) {
-      toast.error(err.response?.data?.message || "Failed to update payout status");
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+        "Failed to update payout status";
+      toast.error(msg);
     } finally {
       setUpdatingPayoutId(null);
     }
   };
 
+  const handleCreatePromo = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleanCode = promoForm.code.trim().toUpperCase();
+    const discountPct = Number(promoForm.discountPercentage);
+    const maxDisc = Number(promoForm.maxDiscount);
+    const expiryIso = new Date(`${promoForm.expiryDate}T23:59:59Z`).toISOString();
+
+    if (!cleanCode) {
+      toast.error("Promo code is required");
+      return;
+    }
+    if (!Number.isFinite(discountPct) || discountPct <= 0 || discountPct > 100) {
+      toast.error("Discount percentage must be between 1 and 100");
+      return;
+    }
+    if (!Number.isFinite(maxDisc) || maxDisc < 0) {
+      toast.error("Max discount must be 0 or greater");
+      return;
+    }
+
+    const parsedLimit = promoForm.usageLimit.trim()
+      ? Math.max(1, parseInt(promoForm.usageLimit.trim(), 10))
+      : null;
+
+    setCreatingPromo(true);
+    try {
+      await api.post("/promos/create", {
+        code: cleanCode,
+        discountPercentage: discountPct,
+        maxDiscount: maxDisc,
+        expiryDate: expiryIso,
+        usageLimit: parsedLimit,
+      });
+      toast.success(`Promo code ${cleanCode} created`);
+      setPromoForm({
+        code: "",
+        discountPercentage: "15",
+        maxDiscount: "250",
+        expiryDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+        usageLimit: "",
+      });
+      fetchPromos();
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+        "Failed to create promo code";
+      toast.error(msg);
+    } finally {
+      setCreatingPromo(false);
+    }
+  };
+
   const activeSosCount = incidents.filter((i) => i.status !== "resolved").length;
-  const pendingPayoutCount = payouts.filter((p) => p.status === "pending" || p.status === "processing").length;
+  const pendingPayoutCount = payouts.filter(
+    (p) => p.status === "pending" || p.status === "processing"
+  ).length;
+
+  const filteredAuditLogs = auditLogs.filter((entry) => {
+    const q = auditQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      entry.action?.toLowerCase().includes(q) ||
+      entry.userType?.toLowerCase().includes(q) ||
+      entry.user?.toLowerCase().includes(q) ||
+      entry.ipAddress?.toLowerCase().includes(q) ||
+      JSON.stringify(entry.details ?? "").toLowerCase().includes(q)
+    );
+  });
 
   return (
-    <div className="space-y-6 animate-fade-in">
+    <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-extrabold text-gray-900 dark:text-white tracking-tight">
-            <span className="text-purple-600">Operations</span> & Safety Desk
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            Operations &amp; Safety Desk
           </h1>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-            Real-time in-ride SOS incident dispatch and high-value driver payout approvals.
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+            Live SOS incident dispatch, payout approvals, promotional campaigns, and security audit logs.
           </p>
         </div>
 
@@ -183,29 +338,33 @@ export default function AdminOperationsPage() {
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border ${
               isConnected
                 ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800"
-                : "bg-amber-50 text-amber-700 border-amber-200"
+                : "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800"
             }`}
           >
-            <span className={`w-2 h-2 rounded-full ${isConnected ? "bg-emerald-500 animate-pulse" : "bg-amber-500"}`} />
+            <span
+              className={`w-2 h-2 rounded-full ${
+                isConnected ? "bg-emerald-500" : "bg-amber-500"
+              }`}
+            />
             {isConnected ? "Live SOS Stream Active" : "Socket Reconnecting"}
           </span>
         </div>
       </div>
 
       {/* Mode Switcher Tabs */}
-      <div className="flex flex-wrap gap-2 bg-white dark:bg-gray-900 p-1.5 rounded-2xl border border-gray-100 dark:border-gray-800 w-fit shadow-sm">
+      <div className="flex flex-wrap gap-1.5 bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 w-fit shadow-xs">
         <button
           onClick={() => setActiveTab("sos")}
-          className={`px-4 py-2.5 rounded-xl text-sm font-bold flex items-center gap-2 transition-all cursor-pointer ${
+          className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
             activeTab === "sos"
-              ? "bg-red-600 text-white shadow-md shadow-red-600/20"
-              : "text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800"
+              ? "bg-red-600 text-white shadow-xs"
+              : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
           }`}
         >
           <HiExclamation className="w-4 h-4" />
-          Live SOS Incidents
+          SOS Incidents
           {activeSosCount > 0 && (
-            <span className="px-2 py-0.5 text-xs rounded-full bg-white/20 font-black">
+            <span className="px-2 py-0.5 text-xs rounded-full bg-white/20 font-bold tabular-nums">
               {activeSosCount}
             </span>
           )}
@@ -213,25 +372,49 @@ export default function AdminOperationsPage() {
 
         <button
           onClick={() => setActiveTab("payouts")}
-          className={`px-4 py-2.5 rounded-xl text-sm font-bold flex items-center gap-2 transition-all cursor-pointer ${
+          className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
             activeTab === "payouts"
-              ? "bg-purple-600 text-white shadow-md shadow-purple-600/20"
-              : "text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800"
+              ? "bg-slate-900 dark:bg-blue-600 text-white shadow-xs"
+              : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
           }`}
         >
           <HiCash className="w-4 h-4" />
-          Driver Payout Queue
+          Payout Queue
           {pendingPayoutCount > 0 && (
-            <span className="px-2 py-0.5 text-xs rounded-full bg-amber-400 text-gray-900 font-black">
+            <span className="px-2 py-0.5 text-xs rounded-full bg-amber-400 text-slate-900 font-bold tabular-nums">
               {pendingPayoutCount}
             </span>
           )}
+        </button>
+
+        <button
+          onClick={() => setActiveTab("promos")}
+          className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+            activeTab === "promos"
+              ? "bg-slate-900 dark:bg-blue-600 text-white shadow-xs"
+              : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+          }`}
+        >
+          <HiTag className="w-4 h-4" />
+          Promo Codes
+        </button>
+
+        <button
+          onClick={() => setActiveTab("audit")}
+          className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+            activeTab === "audit"
+              ? "bg-slate-900 dark:bg-blue-600 text-white shadow-xs"
+              : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+          }`}
+        >
+          <HiClipboardList className="w-4 h-4" />
+          Audit Logs
         </button>
       </div>
 
       {/* Tab 1: Live SOS Incident Queue */}
       {activeTab === "sos" && (
-        <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 p-6 shadow-sm space-y-5">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap gap-2">
               {[
@@ -244,10 +427,10 @@ export default function AdminOperationsPage() {
                 <button
                   key={opt.val}
                   onClick={() => setIncidentFilter(opt.val)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
                     incidentFilter === opt.val
-                      ? "bg-gray-900 text-white dark:bg-purple-600"
-                      : "bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300 hover:bg-gray-200"
+                      ? "bg-slate-900 text-white dark:bg-blue-600"
+                      : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
                   }`}
                 >
                   {opt.label}
@@ -257,7 +440,7 @@ export default function AdminOperationsPage() {
 
             <button
               onClick={fetchIncidents}
-              className="px-3 py-1.5 rounded-xl border border-gray-200 dark:border-gray-700 text-xs font-semibold text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 flex items-center gap-1.5 cursor-pointer"
+              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
             >
               <HiRefresh className={`w-4 h-4 ${loadingIncidents ? "animate-spin" : ""}`} />
               Refresh
@@ -265,13 +448,15 @@ export default function AdminOperationsPage() {
           </div>
 
           {loadingIncidents ? (
-            <div className="py-12 text-center text-gray-400 animate-pulse">Loading SOS incidents...</div>
-          ) : incidents.length === 0 ? (
-            <div className="py-14 text-center bg-gray-50 dark:bg-gray-800/40 rounded-2xl">
-              <HiShieldCheck className="w-12 h-12 text-emerald-500 mx-auto mb-2" />
-              <p className="font-bold text-gray-800 dark:text-white">No SOS incidents in this queue</p>
-              <p className="text-xs text-gray-500 mt-1">All active trips are operating safely.</p>
+            <div className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+              Loading SOS incidents...
             </div>
+          ) : incidents.length === 0 ? (
+            <EmptyState
+              icon={<HiShieldCheck className="w-6 h-6 text-emerald-500" />}
+              title="No SOS incidents in this queue"
+              description="All active trips are operating within normal safety parameters."
+            />
           ) : (
             <div className="space-y-4">
               {incidents.map((inc) => {
@@ -285,70 +470,69 @@ export default function AdminOperationsPage() {
                     className={`rounded-2xl border p-5 space-y-4 ${
                       inc.status === "triggered"
                         ? "border-red-300 bg-red-50/50 dark:bg-red-950/20 dark:border-red-900/60"
-                        : "border-gray-200 dark:border-gray-800 bg-gray-50/40 dark:bg-gray-800/30"
+                        : "border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30"
                     }`}
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span
-                            className={`px-2.5 py-0.5 rounded-full text-xs font-black uppercase ${
-                              inc.status === "triggered"
-                                ? "bg-red-600 text-white animate-pulse"
-                                : inc.status === "dispatched"
-                                ? "bg-amber-500 text-white"
-                                : inc.status === "acknowledged"
-                                ? "bg-blue-600 text-white"
-                                : "bg-emerald-600 text-white"
-                            }`}
-                          >
-                            {inc.status}
-                          </span>
-                          <span className="text-xs font-semibold text-gray-500">
-                            Triggered by {inc.triggeredByModel} &middot; {new Date(inc.createdAt).toLocaleString()}
+                          <StatusBadge status={inc.status} />
+                          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                            Triggered by {inc.triggeredByModel} &middot;{" "}
+                            {new Date(inc.createdAt).toLocaleString()}
                           </span>
                         </div>
-                        <h3 className="text-lg font-extrabold text-gray-900 dark:text-white mt-1.5">
+                        <h3 className="text-lg font-bold text-slate-900 dark:text-white mt-1.5">
                           {inc.reason}
                         </h3>
                       </div>
 
                       <Link
                         to={`/bookings/${inc.bookingId}`}
-                        className="px-3 py-1.5 rounded-xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                        className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
                       >
                         Inspect Trip #{inc.bookingId.slice(-6)}
                       </Link>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs bg-white dark:bg-gray-900 p-3.5 rounded-xl border border-gray-100 dark:border-gray-800">
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200/70 dark:border-slate-800">
                       <div>
-                        <span className="text-gray-400 block">Rider</span>
-                        <strong className="text-gray-900 dark:text-white">{inc.riderName || "N/A"}</strong>
+                        <span className="text-slate-400 block">Rider</span>
+                        <strong className="text-slate-900 dark:text-white">
+                          {inc.riderName || "N/A"}
+                        </strong>
                         {inc.riderPhone && (
-                          <a href={`tel:${inc.riderPhone}`} className="flex items-center gap-1 text-blue-600 mt-0.5">
+                          <a
+                            href={`tel:${inc.riderPhone}`}
+                            className="flex items-center gap-1 text-blue-600 dark:text-blue-400 mt-0.5"
+                          >
                             <HiPhone className="w-3.5 h-3.5" /> {inc.riderPhone}
                           </a>
                         )}
                       </div>
                       <div>
-                        <span className="text-gray-400 block">Chauffeur / Vehicle</span>
-                        <strong className="text-gray-900 dark:text-white">{inc.driverName || "N/A"}</strong>
-                        <p className="text-gray-500">
+                        <span className="text-slate-400 block">Chauffeur / Vehicle</span>
+                        <strong className="text-slate-900 dark:text-white">
+                          {inc.driverName || "N/A"}
+                        </strong>
+                        <p className="text-slate-500 dark:text-slate-400">
                           {inc.driverPhone || ""} {inc.vehicleNumber ? `• ${inc.vehicleNumber}` : ""}
                         </p>
                       </div>
                       <div>
-                        <span className="text-gray-400 block">GPS Telemetry</span>
-                        <p className="text-gray-700 dark:text-gray-300 truncate">{inc.locality || "Live Pin"}</p>
+                        <span className="text-slate-400 block">GPS Telemetry</span>
+                        <p className="text-slate-700 dark:text-slate-300 truncate">
+                          {inc.locality || "Live Pin"}
+                        </p>
                         {hasCoords && (
                           <a
                             href={`https://maps.google.com/?q=${lat},${lng}`}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-red-600 font-bold hover:underline mt-0.5"
+                            className="inline-flex items-center gap-1 text-red-600 dark:text-red-400 font-semibold hover:underline mt-0.5"
                           >
-                            <HiLocationMarker className="w-3.5 h-3.5" /> {lat.toFixed(4)}, {lng.toFixed(4)} ↗
+                            <HiLocationMarker className="w-3.5 h-3.5" /> {lat.toFixed(4)},{" "}
+                            {lng.toFixed(4)}
                           </a>
                         )}
                       </div>
@@ -363,14 +547,14 @@ export default function AdminOperationsPage() {
                             setNotesByIncident((prev) => ({ ...prev, [inc.id]: e.target.value }))
                           }
                           placeholder="Add security dispatch or resolution notes..."
-                          className="flex-1 px-3 py-2 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-purple-500"
+                          className="flex-1 px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
                         />
                         <div className="flex gap-2 flex-wrap">
                           {inc.status === "triggered" && (
                             <button
                               disabled={updatingIncidentId === inc.id}
                               onClick={() => handleUpdateIncident(inc.id, "acknowledged")}
-                              className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50"
+                              className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
                             >
                               Acknowledge
                             </button>
@@ -379,7 +563,7 @@ export default function AdminOperationsPage() {
                             <button
                               disabled={updatingIncidentId === inc.id}
                               onClick={() => handleUpdateIncident(inc.id, "dispatched")}
-                              className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50"
+                              className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
                             >
                               Dispatch Team
                             </button>
@@ -387,7 +571,7 @@ export default function AdminOperationsPage() {
                           <button
                             disabled={updatingIncidentId === inc.id}
                             onClick={() => handleUpdateIncident(inc.id, "resolved")}
-                            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50"
+                            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
                           >
                             Mark Resolved
                           </button>
@@ -395,7 +579,7 @@ export default function AdminOperationsPage() {
                       </div>
                     ) : (
                       inc.adminNotes && (
-                        <p className="text-xs text-gray-600 dark:text-gray-300 bg-white dark:bg-gray-900 px-3 py-2 rounded-xl border border-gray-100 dark:border-gray-800">
+                        <p className="text-xs text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 px-3 py-2 rounded-xl border border-slate-200/70 dark:border-slate-800">
                           <strong>Resolution Note:</strong> {inc.adminNotes}
                         </p>
                       )
@@ -410,7 +594,7 @@ export default function AdminOperationsPage() {
 
       {/* Tab 2: Driver Payout Approval Queue */}
       {activeTab === "payouts" && (
-        <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 p-6 shadow-sm space-y-5">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap gap-2">
               {[
@@ -422,10 +606,10 @@ export default function AdminOperationsPage() {
                 <button
                   key={opt.val}
                   onClick={() => setPayoutFilter(opt.val)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
                     payoutFilter === opt.val
-                      ? "bg-gray-900 text-white dark:bg-purple-600"
-                      : "bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300 hover:bg-gray-200"
+                      ? "bg-slate-900 text-white dark:bg-blue-600"
+                      : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
                   }`}
                 >
                   {opt.label}
@@ -435,7 +619,7 @@ export default function AdminOperationsPage() {
 
             <button
               onClick={fetchPayouts}
-              className="px-3 py-1.5 rounded-xl border border-gray-200 dark:border-gray-700 text-xs font-semibold text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 flex items-center gap-1.5 cursor-pointer"
+              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
             >
               <HiRefresh className={`w-4 h-4 ${loadingPayouts ? "animate-spin" : ""}`} />
               Refresh
@@ -443,43 +627,37 @@ export default function AdminOperationsPage() {
           </div>
 
           {loadingPayouts ? (
-            <div className="py-12 text-center text-gray-400 animate-pulse">Loading payout requests...</div>
-          ) : payouts.length === 0 ? (
-            <div className="py-14 text-center bg-gray-50 dark:bg-gray-800/40 rounded-2xl">
-              <HiCash className="w-12 h-12 text-purple-400 mx-auto mb-2" />
-              <p className="font-bold text-gray-800 dark:text-white">No payout records found</p>
-              <p className="text-xs text-gray-500 mt-1">
-                Withdrawals over ₹10,000 appear here for administrative authorization.
-              </p>
+            <div className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+              Loading payout requests...
             </div>
+          ) : payouts.length === 0 ? (
+            <EmptyState
+              icon={<HiCash className="w-6 h-6 text-slate-400" />}
+              title="No payout records found"
+              description="Driver withdrawals over ₹10,000 appear here for administrative authorization."
+            />
           ) : (
             <div className="space-y-4">
               {payouts.map((p) => (
                 <div
                   key={p.id}
-                  className="rounded-2xl border border-gray-200 dark:border-gray-800 p-5 flex flex-col gap-4 bg-gray-50/40 dark:bg-gray-800/30"
+                  className="rounded-2xl border border-slate-200 dark:border-slate-800 p-5 flex flex-col gap-4 bg-slate-50/50 dark:bg-slate-800/30"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span
-                          className={`px-2.5 py-0.5 rounded-full text-xs font-bold uppercase ${
-                            p.status === "processed"
-                              ? "bg-emerald-100 text-emerald-700"
-                              : p.status === "rejected" || p.status === "failed"
-                              ? "bg-red-100 text-red-700"
-                              : "bg-amber-100 text-amber-800"
-                          }`}
-                        >
-                          {p.status}
+                        <StatusBadge status={p.status} />
+                        <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                          {p.referenceId}
                         </span>
-                        <span className="font-mono text-xs text-gray-500">{p.referenceId}</span>
                       </div>
-                      <h3 className="text-base font-extrabold text-gray-900 dark:text-white mt-1">
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white mt-1">
                         {p.driverName || "Driver"} &middot;{" "}
-                        <span className="text-emerald-600 dark:text-emerald-400">{formatINR(p.amount)}</span>
+                        <span className="text-emerald-600 dark:text-emerald-400 tabular-nums">
+                          {formatINR(p.amount)}
+                        </span>
                       </h3>
-                      <p className="text-xs text-gray-500 mt-0.5">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                         {p.method === "upi"
                           ? `UPI VPA: ${p.upiId}`
                           : `Bank A/C: ${p.accountNumber} (${p.ifscCode}) • ${p.accountHolder}`}{" "}
@@ -489,7 +667,7 @@ export default function AdminOperationsPage() {
                   </div>
 
                   {(p.status === "pending" || p.status === "processing") && (
-                    <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-gray-200/70 dark:border-gray-700">
+                    <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-700">
                       <input
                         type="text"
                         value={rejectReasonByPayout[p.id] || ""}
@@ -497,22 +675,22 @@ export default function AdminOperationsPage() {
                           setRejectReasonByPayout((prev) => ({ ...prev, [p.id]: e.target.value }))
                         }
                         placeholder="Rejection / refund reason (required only if rejecting)..."
-                        className="flex-1 px-3 py-2 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none"
+                        className="flex-1 px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
                       />
                       <div className="flex gap-2">
                         <button
                           disabled={updatingPayoutId === p.id}
                           onClick={() => handleUpdatePayout(p.id, "processed")}
-                          className="inline-flex items-center gap-1 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50"
+                          className="inline-flex items-center gap-1 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
                         >
                           <HiCheckCircle className="w-4 h-4" /> Approve Payout
                         </button>
                         <button
                           disabled={updatingPayoutId === p.id}
                           onClick={() => handleUpdatePayout(p.id, "rejected")}
-                          className="inline-flex items-center gap-1 px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50"
+                          className="inline-flex items-center gap-1 px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
                         >
-                          <HiXCircle className="w-4 h-4" /> Reject & Refund
+                          <HiXCircle className="w-4 h-4" /> Reject &amp; Refund
                         </button>
                       </div>
                     </div>
@@ -525,6 +703,242 @@ export default function AdminOperationsPage() {
                   )}
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 3: Promotional Campaigns */}
+      {activeTab === "promos" && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <form
+            onSubmit={handleCreatePromo}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-4 h-fit"
+          >
+            <div className="flex items-center gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+              <HiTag className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Create Promo Code
+              </h2>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Code *
+              </label>
+              <input
+                type="text"
+                required
+                placeholder="e.g. WELCOME20"
+                value={promoForm.code}
+                onChange={(e) => setPromoForm((p) => ({ ...p, code: e.target.value.toUpperCase() }))}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono uppercase text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Discount (%) *
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  required
+                  value={promoForm.discountPercentage}
+                  onChange={(e) =>
+                    setPromoForm((p) => ({ ...p, discountPercentage: e.target.value }))
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Max Cap (₹) *
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={promoForm.maxDiscount}
+                  onChange={(e) => setPromoForm((p) => ({ ...p, maxDiscount: e.target.value }))}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Expiry Date *
+                </label>
+                <input
+                  type="date"
+                  required
+                  min={new Date(Date.now() + 86400000).toISOString().slice(0, 10)}
+                  value={promoForm.expiryDate}
+                  onChange={(e) => setPromoForm((p) => ({ ...p, expiryDate: e.target.value }))}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Usage Limit
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="Unlimited"
+                  value={promoForm.usageLimit}
+                  onChange={(e) => setPromoForm((p) => ({ ...p, usageLimit: e.target.value }))}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={creatingPromo}
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold transition disabled:opacity-50 cursor-pointer"
+            >
+              <HiPlus className="w-4 h-4" />
+              {creatingPromo ? "Creating..." : "Publish Promo Code"}
+            </button>
+          </form>
+
+          <div className="lg:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Active Campaigns ({promos.length})
+              </h2>
+              <button
+                onClick={fetchPromos}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
+              >
+                <HiRefresh className={`w-4 h-4 ${loadingPromos ? "animate-spin" : ""}`} />
+                Refresh
+              </button>
+            </div>
+
+            {loadingPromos ? (
+              <div className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+                Loading active promo codes...
+              </div>
+            ) : promos.length === 0 ? (
+              <EmptyState
+                icon={<HiTag className="w-6 h-6 text-blue-500" />}
+                title="No active promo codes"
+                description="Publish a campaign using the form to offer ride discounts."
+              />
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {promos.map((promo) => (
+                  <div
+                    key={promo._id}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 p-4 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-bold text-sm px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300">
+                        {promo.code}
+                      </span>
+                      <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                        {promo.discountPercentage}% OFF (max {formatINR(promo.maxDiscount)})
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 pt-1">
+                      <span className="tabular-nums">
+                        Used: {promo.usedCount}
+                        {promo.usageLimit ? ` / ${promo.usageLimit}` : " (no cap)"}
+                      </span>
+                      <span>
+                        Expires {new Date(promo.expiryDate).toLocaleDateString("en-IN")}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 4: Audit Logs */}
+      {activeTab === "audit" && (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <HiSearch className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={auditQuery}
+                onChange={(e) => setAuditQuery(e.target.value)}
+                placeholder="Filter audit logs by action, actor, IP, or payload..."
+                className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+
+            <button
+              onClick={fetchAuditLogs}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
+            >
+              <HiRefresh className={`w-4 h-4 ${loadingAudit ? "animate-spin" : ""}`} />
+              Refresh
+            </button>
+          </div>
+
+          {loadingAudit ? (
+            <div className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+              Loading recent security &amp; operational events...
+            </div>
+          ) : filteredAuditLogs.length === 0 ? (
+            <EmptyState
+              icon={<HiClipboardList className="w-6 h-6 text-slate-400" />}
+              title="No matching audit events"
+              description="Sensitive administrative and compliance actions will appear here."
+            />
+          ) : (
+            <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-500 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="py-3 px-4">Timestamp</th>
+                    <th className="py-3 px-4">Action</th>
+                    <th className="py-3 px-4">Actor</th>
+                    <th className="py-3 px-4">IP Address</th>
+                    <th className="py-3 px-4">Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {filteredAuditLogs.map((log) => (
+                    <tr
+                      key={log._id}
+                      className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
+                    >
+                      <td className="py-3 px-4 whitespace-nowrap text-slate-500 dark:text-slate-400 tabular-nums">
+                        {new Date(log.createdAt).toLocaleString()}
+                      </td>
+                      <td className="py-3 px-4 font-semibold text-slate-900 dark:text-white">
+                        {log.action}
+                      </td>
+                      <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
+                        <span className="capitalize font-medium">{log.userType}</span>
+                        {log.user && (
+                          <span className="block font-mono text-[11px] text-slate-400">
+                            {log.user.slice(-8)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-slate-500 dark:text-slate-400">
+                        {log.ipAddress || "—"}
+                      </td>
+                      <td className="py-3 px-4 max-w-md truncate font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                        {log.details ? JSON.stringify(log.details) : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </div>

@@ -1,18 +1,20 @@
 import { test, expect } from '@playwright/test';
 
-test('has title', async ({ page }) => {
-  await page.goto('https://playwright.dev/');
+test('Landing page renders navigation and theme controls', async ({ page }) => {
+  await page.goto('/');
+  await expect(page).toHaveTitle(/MyMate/);
 
-  // Expect a title "to contain" a substring.
-  await expect(page).toHaveTitle(/Playwright/);
+  const themeBtn = page.getByRole('button', { name: /Toggle theme/i });
+  await expect(themeBtn).toBeVisible();
 });
 
-test('get started link', async ({ page }) => {
-  await page.goto('https://playwright.dev/');
+test('Auth routes render cleanly for customer, driver, and admin portals', async ({ page }) => {
+  await page.goto('/user/login');
+  await expect(page.locator('form')).toBeVisible();
 
-  // Click the get started link.
-  await page.getByRole('link', { name: 'Get started' }).click();
+  await page.goto('/driver/login');
+  await expect(page.locator('form')).toBeVisible();
 
-  // Expects page to have a heading with the name of Installation.
-  await expect(page.getByRole('heading', { name: 'Installation' })).toBeVisible();
+  await page.goto('/admin/login');
+  await expect(page.getByPlaceholder(/Admin Security Code/i).or(page.locator('input[type="password"]')).first()).toBeVisible();
 });
