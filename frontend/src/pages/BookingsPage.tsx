@@ -3,10 +3,13 @@ import { Link } from "react-router-dom";
 import { HiClipboardList } from "react-icons/hi";
 import BackButton from "../components/BackButton";
 import ConfirmDialog from "../components/ConfirmDialog";
+import StatusBadge from "../components/StatusBadge";
+import EmptyState from "../components/EmptyState";
+import Avatar from "../components/Avatar";
 import { WindowedPagination } from "../components/WindowedPagination";
 import { SkeletonList } from "../components/SkeletonLoader";
 import api from "../api/axios";
-import { bookingStatusColors } from "../utils/constants";
+import { formatINR } from "../utils/constants";
 import toast from "react-hot-toast";
 
 interface BookingItem {
@@ -14,14 +17,16 @@ interface BookingItem {
   driver?: {
     _id: string;
     name: string;
+    avatar?: { url?: string };
   };
-  hireType: "temporary" | "permanent";
+  hireType: "temporary" | "permanent" | "monthly";
   startDate: string;
   endDate?: string;
   pickupLocation: string;
   dropLocation?: string;
   totalAmount: number;
   status: "pending" | "accepted" | "ongoing" | "completed" | "cancelled" | "rejected";
+  paymentStatus?: string;
 }
 
 export default function BookingsPage() {
@@ -68,22 +73,25 @@ export default function BookingsPage() {
     }
   };
 
-  const handleStatusFilterChange = (value: string) => {
-    setStatusFilter(value);
-    setPage(1);
-  };
-
   return (
-    <div className="animate-fade-in">
+    <div>
       <BackButton to="/drivers" label="Back to Drivers" />
-      <div className="flex items-center justify-between mb-6">
-        <h1 className="text-3xl font-extrabold text-gray-900">
-          My <span className="gradient-text">Bookings</span>
-        </h1>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6 mt-3">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
+            My Bookings
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+            Track trip status, payment escrow, Start OTP, and downloadable invoices.
+          </p>
+        </div>
         <select
           value={statusFilter}
-          onChange={(e) => handleStatusFilterChange(e.target.value)}
-          className="px-4 py-2.5 border border-gray-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none transition-all duration-200"
+          onChange={(e) => {
+            setStatusFilter(e.target.value);
+            setPage(1);
+          }}
+          className="px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-medium text-slate-800 dark:text-slate-200 outline-none focus:border-blue-500"
         >
           <option value="">All Status</option>
           <option value="pending">Pending</option>
@@ -96,54 +104,79 @@ export default function BookingsPage() {
 
       {loading ? (
         <SkeletonList count={3} />
-      ) : !bookings?.length ? (
-        <div className="text-center py-16 animate-fade-up">
-          <HiClipboardList className="w-16 h-16 text-gray-300 mx-auto mb-4" />
-          <p className="text-gray-500 text-lg">No bookings found.</p>
-          <Link to="/drivers" className="mt-2 inline-block text-blue-600 hover:text-blue-700 font-semibold text-sm">
-            Find a driver
-          </Link>
-        </div>
+      ) : bookings.length === 0 ? (
+        <EmptyState
+          icon={<HiClipboardList className="w-6 h-6" />}
+          title="No bookings found"
+          description="Browse verified drivers to request your first hourly or monthly trip."
+          action={
+            <Link
+              to="/drivers"
+              className="inline-flex px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-semibold"
+            >
+              Find a Driver
+            </Link>
+          }
+        />
       ) : (
-        <div className="space-y-4 stagger-1">
-          {bookings?.map((booking) => (
-            <div key={booking._id} className="bg-white rounded-2xl border border-gray-100 p-6 card-hover animate-scale-in">
-              <div className="flex items-start justify-between">
-                <div className="flex items-start gap-4">
-                  <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white font-bold text-lg flex-shrink-0">
-                    {booking.driver?.name?.charAt(0) || "D"}
-                  </div>
+        <div className="space-y-3.5">
+          {bookings.map((booking) => (
+            <div
+              key={booking._id}
+              className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3.5">
+                  <Avatar
+                    src={booking.driver?.avatar}
+                    name={booking.driver?.name || "Driver"}
+                    size="md"
+                  />
                   <div>
-                    <Link to={`/drivers/${booking.driver?._id}`} className="text-lg font-bold text-gray-900 hover:text-gray-700 transition-colors">
-                      {booking.driver?.name}
+                    <Link
+                      to={`/drivers/${booking.driver?._id}`}
+                      className="text-base font-bold text-slate-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400"
+                    >
+                      {booking.driver?.name || "Assigned Chauffeur"}
                     </Link>
-                    <p className="text-sm text-gray-500 mt-0.5">
-                      {booking.hireType === "temporary" ? "Temporary" : "Permanent"} &middot;{" "}
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {booking.hireType === "temporary" ? "Hourly / On-Demand" : "Daily / Monthly"} •{" "}
                       {new Date(booking.startDate).toLocaleDateString()}
                       {booking.endDate && ` → ${new Date(booking.endDate).toLocaleDateString()}`}
                     </p>
-                    <p className="text-sm text-gray-500">{booking.pickupLocation} {booking.dropLocation && `→ ${booking.dropLocation}`}</p>
-                    <p className="text-sm font-bold text-green-600 mt-1">₹{booking.totalAmount}</p>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+                      {booking.pickupLocation} {booking.dropLocation && `→ ${booking.dropLocation}`}
+                    </p>
+                    <p className="text-sm font-bold text-slate-900 dark:text-white mt-1.5 tabular-nums">
+                      {formatINR(booking.totalAmount)}
+                    </p>
                   </div>
                 </div>
-                <div className="flex flex-col items-end gap-2">
-                  <span className={`px-3 py-1 rounded-full text-xs font-semibold capitalize ${bookingStatusColors[booking.status]}`}>
-                    {booking.status}
-                  </span>
-                  {(booking.status === "pending" || booking.status === "accepted") && (
-                    <button
-                      onClick={() => setConfirmCancel(booking._id)}
-                      className="text-xs text-red-500 hover:text-red-700 font-medium transition-colors"
+
+                <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <StatusBadge status={booking.status} kind="booking" />
+                    {booking.paymentStatus && (
+                      <StatusBadge status={booking.paymentStatus} kind="payment" />
+                    )}
+                  </div>
+                  <div className="flex items-center gap-3">
+                    {(booking.status === "pending" || booking.status === "accepted") && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmCancel(booking._id)}
+                        className="text-xs text-rose-600 dark:text-rose-400 hover:underline font-semibold cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                    <Link
+                      to={`/bookings/${booking._id}`}
+                      className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
                     >
-                      Cancel
-                    </button>
-                  )}
-                  <Link
-                    to={`/bookings/${booking._id}`}
-                    className="text-sm text-blue-600 hover:text-blue-700 font-semibold transition-colors"
-                  >
-                    View Details →
-                  </Link>
+                      View Details →
+                    </Link>
+                  </div>
                 </div>
               </div>
             </div>
@@ -161,7 +194,7 @@ export default function BookingsPage() {
       <ConfirmDialog
         open={!!confirmCancel}
         title="Cancel Booking"
-        message="Are you sure you want to cancel this booking? This action cannot be undone."
+        message="Are you sure you want to cancel this booking? Paid fares refund to your wallet automatically."
         confirmLabel="Yes, Cancel"
         variant="danger"
         loading={cancelling}

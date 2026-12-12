@@ -3,6 +3,7 @@ import { useParams, useNavigate, Link } from "react-router-dom";
 import { HiChat, HiPaperAirplane, HiArrowLeft } from "react-icons/hi";
 import { useAuth } from "../context/AuthContext";
 import { useSocket } from "../context/SocketContext";
+import Avatar from "../components/Avatar";
 import api from "../api/axios";
 import toast from "react-hot-toast";
 
@@ -26,9 +27,11 @@ interface ConversationItem {
   _id: string;
   user?: {
     name?: string;
+    avatar?: { url?: string };
   };
   driver?: {
     name?: string;
+    avatar?: { url?: string };
     locality?: string;
   };
   lastMessage?: string;
@@ -40,9 +43,10 @@ interface ConversationItem {
 export default function MessagesPage() {
   const { conversationId } = useParams<{ conversationId?: string }>();
   const navigate = useNavigate();
-  const { role } = useAuth();
+  const { user, role } = useAuth();
 
-  const myModel = role === "user" ? "User" : "Driver";
+  const currentUserId = user?._id || user?.id;
+  const myModel = role === "driver" ? "Driver" : "User";
 
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [loadingList, setLoadingList] = useState(true);
@@ -51,7 +55,7 @@ export default function MessagesPage() {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
-  const typingTimeoutRef = useRef<any>(null);
+  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const { socket, isConnected } = useSocket() || {};
@@ -63,7 +67,7 @@ export default function MessagesPage() {
         const { data } = await api.get("/messages/conversations");
         if (active) setConversations(data.conversations || []);
       } catch {
-        // ignore polling errors
+        // Ignore transient network errors
       } finally {
         if (active) setLoadingList(false);
       }
@@ -76,10 +80,14 @@ export default function MessagesPage() {
 
   useEffect(() => {
     if (!conversationId) return;
+    const controller = new AbortController();
     let active = true;
+
     const fetchMessages = async () => {
       try {
-        const { data } = await api.get(`/messages/${conversationId}`);
+        const { data } = await api.get(`/messages/${conversationId}`, {
+          signal: controller.signal,
+        });
         if (!active) return;
         setMessages(data.messages || []);
         setLoadedId(conversationId);
@@ -88,64 +96,81 @@ export default function MessagesPage() {
           prev.map((c) => (c._id === conversationId ? { ...c, unreadCount: 0 } : c))
         );
       } catch {
-        // silently fail polling errors
+        // Ignored when aborted or unavailable
       }
     };
     fetchMessages();
-    
+
     if (socket) {
-      socket.emit("join_conversation", conversationId);
+      socket.emit("join_conversation", { conversationId });
     }
-    
+
     return () => {
       active = false;
+      controller.abort();
       if (socket) {
-        socket.emit("leave_conversation", conversationId);
+        socket.emit("leave_conversation", { conversationId });
       }
     };
   }, [conversationId, socket]);
 
   useEffect(() => {
     if (!socket) return;
+
     const handleReceiveMessage = (msg: MessageItem) => {
+      if (!msg?._id) return;
+
       if (msg.conversation === conversationId) {
-        setMessages((prev) => [...prev, msg]);
+        setMessages((prev) =>
+          prev.some((existing) => existing._id === msg._id) ? prev : [...prev, msg]
+        );
         setIsTyping(false);
+        if (msg.senderModel !== myModel) {
+          api.put(`/messages/${conversationId}/read`).catch(() => {});
+        }
       }
+
       setConversations((prev) => {
         const idx = prev.findIndex((c) => c._id === msg.conversation);
-        if (idx !== -1) {
-          const updated = [...prev];
-          updated[idx] = {
-            ...updated[idx],
-            lastMessage: msg.text,
-            lastMessageAt: msg.createdAt,
-            lastSenderModel: msg.senderModel,
-            unreadCount: msg.conversation === conversationId ? 0 : (updated[idx].unreadCount || 0) + 1
-          };
-          return updated.sort((a, b) => new Date(b.lastMessageAt || 0).getTime() - new Date(a.lastMessageAt || 0).getTime());
-        }
-        return prev;
+        if (idx === -1) return prev;
+        const updated = [...prev];
+        updated[idx] = {
+          ...updated[idx],
+          lastMessage: msg.text,
+          lastMessageAt: msg.createdAt,
+          lastSenderModel: msg.senderModel,
+          unreadCount:
+            msg.conversation === conversationId ? 0 : (updated[idx].unreadCount || 0) + 1,
+        };
+        return updated.sort(
+          (a, b) =>
+            new Date(b.lastMessageAt || 0).getTime() - new Date(a.lastMessageAt || 0).getTime()
+        );
       });
     };
 
-    const handleTypingStart = (data: { conversationId: string }) => {
-      if (data.conversationId === conversationId) setIsTyping(true);
+    const handleTypingStart = (data: { conversationId: string; userId?: string }) => {
+      if (data.conversationId === conversationId && data.userId !== currentUserId) {
+        setIsTyping(true);
+      }
     };
 
-    const handleTypingStop = (data: { conversationId: string }) => {
-      if (data.conversationId === conversationId) setIsTyping(false);
+    const handleTypingStop = (data: { conversationId: string; userId?: string }) => {
+      if (data.conversationId === conversationId && data.userId !== currentUserId) {
+        setIsTyping(false);
+      }
     };
 
     socket.on("receive_message", handleReceiveMessage);
     socket.on("typing_start", handleTypingStart);
     socket.on("typing_stop", handleTypingStop);
+
     return () => {
       socket.off("receive_message", handleReceiveMessage);
       socket.off("typing_start", handleTypingStart);
       socket.off("typing_stop", handleTypingStop);
     };
-  }, [socket, conversationId]);
+  }, [socket, conversationId, currentUserId, myModel]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -153,18 +178,21 @@ export default function MessagesPage() {
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!text.trim() || sending) return;
+    if (!text.trim() || sending || !conversationId) return;
     setSending(true);
     try {
       const { data } = await api.post("/messages", { conversationId, text: text.trim() });
-      setMessages((prev) => [...prev, data.message]);
+      const sentMsg: MessageItem = data.message;
+      setMessages((prev) =>
+        prev.some((existing) => existing._id === sentMsg._id) ? prev : [...prev, sentMsg]
+      );
       setConversations((prev) =>
         prev.map((c) =>
           c._id === conversationId
             ? {
                 ...c,
-                lastMessage: data.message.text,
-                lastMessageAt: data.message.createdAt,
+                lastMessage: sentMsg.text,
+                lastMessageAt: sentMsg.createdAt,
                 lastSenderModel: myModel,
                 unreadCount: 0,
               }
@@ -172,9 +200,9 @@ export default function MessagesPage() {
         )
       );
       setText("");
-      if (socket) socket.emit("typing_stop", conversationId);
+      if (socket) socket.emit("typing_stop", { conversationId });
     } catch (err: any) {
-      toast.error(err.response?.data?.message || "Failed to send");
+      toast.error(err.response?.data?.message || "Failed to send message");
     } finally {
       setSending(false);
     }
@@ -182,14 +210,11 @@ export default function MessagesPage() {
 
   const handleTyping = (e: React.ChangeEvent<HTMLInputElement>) => {
     setText(e.target.value);
-    
     if (socket && conversationId) {
-      socket.emit("typing_start", conversationId);
-      
+      socket.emit("typing_start", { conversationId });
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
-      
       typingTimeoutRef.current = setTimeout(() => {
-        socket.emit("typing_stop", conversationId);
+        socket.emit("typing_stop", { conversationId });
       }, 2000);
     }
   };
@@ -200,47 +225,54 @@ export default function MessagesPage() {
   const chatLoading = !!conversationId && loadedId !== conversationId;
 
   return (
-    <div className="animate-fade-in">
-      <div className="flex items-center justify-between mb-6">
-        <h1 className="text-3xl font-extrabold text-gray-900">
-          <span className="gradient-text">Messages</span>
-        </h1>
+    <div>
+      <div className="flex items-center justify-between mb-5">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
+            Messages
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Direct encrypted WebSocket messaging with your driver or passenger.
+          </p>
+        </div>
       </div>
 
-      <div className="grid md:grid-cols-[340px_1fr] bg-white rounded-2xl border border-gray-100 overflow-hidden h-[calc(100vh-11rem)] shadow-sm">
-        {/* Conversation list */}
+      <div className="grid md:grid-cols-[320px_1fr] bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden h-[calc(100vh-12rem)] min-h-[480px]">
         <aside
-          className={`${showChatMobile ? "hidden md:flex" : "flex"} flex-col border-r border-gray-100`}
+          className={`${
+            showChatMobile ? "hidden md:flex" : "flex"
+          } flex-col border-r border-slate-200 dark:border-slate-800`}
         >
-          <div className="p-4 border-b border-gray-100 flex items-center justify-between">
-            <h2 className="font-bold text-gray-900">Conversations</h2>
+          <div className="px-4 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">Conversations</h2>
             {!isConnected && (
-              <span className="flex items-center gap-1.5 text-xs font-medium text-amber-600 bg-amber-50 border border-amber-200/60 px-2.5 py-0.5 rounded-full">
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-                Reconnecting...
+              <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 px-2 py-0.5 rounded-md">
+                Offline
               </span>
             )}
           </div>
-          <div className="flex-1 overflow-y-auto">
+
+          <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
             {loadingList ? (
-              [...Array(4)].map((_, i) => (
-                <div key={i} className="p-4 border-b border-gray-50">
-                  <div className="flex items-center gap-3">
-                    <div className="skeleton h-10 w-10 rounded-xl" />
-                    <div className="flex-1 space-y-2">
-                      <div className="skeleton h-4 w-24 rounded" />
-                      <div className="skeleton h-3 w-40 rounded" />
-                    </div>
+              Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className="p-4 flex items-center gap-3">
+                  <div className="skeleton h-10 w-10 rounded-xl" />
+                  <div className="flex-1 space-y-2">
+                    <div className="skeleton h-3.5 w-24 rounded" />
+                    <div className="skeleton h-3 w-36 rounded" />
                   </div>
                 </div>
               ))
-            ) : !conversations?.length ? (
+            ) : conversations.length === 0 ? (
               <div className="p-8 text-center">
-                <HiChat className="w-10 h-10 text-gray-300 mx-auto mb-2" />
-                <p className="text-sm text-gray-500">No conversations yet.</p>
+                <HiChat className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
+                <p className="text-sm text-slate-500 dark:text-slate-400">No conversations yet.</p>
                 {role === "user" && (
-                  <Link to="/drivers" className="mt-2 inline-block text-blue-600 hover:text-blue-700 font-semibold text-sm">
-                    Find a driver to message
+                  <Link
+                    to="/drivers"
+                    className="mt-2 inline-block text-blue-600 dark:text-blue-400 font-semibold text-xs hover:underline"
+                  >
+                    Browse drivers to message →
                   </Link>
                 )}
               </div>
@@ -250,31 +282,32 @@ export default function MessagesPage() {
                 const isActive = conv._id === conversationId;
                 return (
                   <button
+                    type="button"
                     key={conv._id}
                     onClick={() => navigate(`/messages/${conv._id}`)}
-                    className={`w-full flex items-center gap-3 p-4 border-b border-gray-50 text-left transition-colors ${
-                      isActive ? "bg-blue-50/60" : "hover:bg-gray-50"
+                    className={`w-full flex items-center gap-3 p-4 text-left transition-colors cursor-pointer ${
+                      isActive
+                        ? "bg-blue-50/70 dark:bg-blue-950/40"
+                        : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
                     }`}
                   >
-                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white font-bold flex-shrink-0">
-                      {party?.name?.charAt(0) || "?"}
-                    </div>
+                    <Avatar src={party?.avatar} name={party?.name || "?"} size="sm" />
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-gray-900 truncate text-sm">
+                        <span className="font-semibold text-slate-900 dark:text-white truncate text-sm">
                           {party?.name || "Unknown"}
                         </span>
-                        <span className="text-xs text-gray-400 flex-shrink-0">
+                        <span className="text-[11px] text-slate-400 shrink-0">
                           {conv.lastMessageAt ? timeAgo(conv.lastMessageAt) : ""}
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2 mt-0.5">
-                        <p className="text-xs text-gray-500 truncate">
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                           {conv.lastSenderModel === myModel && "You: "}
                           {conv.lastMessage || "No messages yet"}
                         </p>
                         {conv.unreadCount && conv.unreadCount > 0 ? (
-                          <span className="bg-blue-600 text-white text-xs font-bold rounded-full px-1.5 min-w-[20px] text-center">
+                          <span className="bg-blue-600 text-white text-[10px] font-bold rounded-full px-1.5 min-w-[18px] text-center tabular-nums">
                             {conv.unreadCount}
                           </span>
                         ) : null}
@@ -287,53 +320,60 @@ export default function MessagesPage() {
           </div>
         </aside>
 
-        {/* Chat panel */}
         <section className={`${showChatMobile ? "flex" : "hidden md:flex"} flex-col min-w-0`}>
           {!conversationId ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center p-8">
-              <HiChat className="w-16 h-16 text-gray-300 mb-4" />
-              <p className="text-gray-500 text-lg">Select a conversation</p>
-              <p className="text-gray-400 text-sm mt-1">Choose a chat from the list to start messaging.</p>
+              <HiChat className="w-12 h-12 text-slate-300 dark:text-slate-700 mb-3" />
+              <p className="text-slate-700 dark:text-slate-200 font-semibold">
+                Select a conversation
+              </p>
+              <p className="text-slate-400 text-xs mt-1">
+                Choose a thread on the left to coordinate pickup details.
+              </p>
             </div>
           ) : (
             <>
-              <header className="flex items-center justify-between p-4 border-b border-gray-100">
+              <header className="flex items-center justify-between px-4 py-3 border-b border-slate-100 dark:border-slate-800">
                 <div className="flex items-center gap-3 min-w-0">
                   <button
+                    type="button"
                     onClick={() => navigate("/messages")}
-                    className="md:hidden p-1.5 rounded-lg hover:bg-gray-100 transition-colors"
+                    className="md:hidden p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                     aria-label="Back to conversations"
                   >
-                    <HiArrowLeft className="w-5 h-5 text-gray-600" />
+                    <HiArrowLeft className="w-5 h-5 text-slate-600 dark:text-slate-300" />
                   </button>
-                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white font-bold">
-                    {otherParty(activeConv)?.name?.charAt(0) || "?"}
-                  </div>
+                  <Avatar
+                    src={otherParty(activeConv)?.avatar}
+                    name={otherParty(activeConv)?.name || "?"}
+                    size="sm"
+                  />
                   <div className="min-w-0">
-                    <p className="font-bold text-gray-900 truncate">
+                    <p className="font-bold text-sm text-slate-900 dark:text-white truncate">
                       {otherParty(activeConv)?.name || "Conversation"}
                     </p>
                     {activeConv?.driver?.locality && role === "user" && (
-                      <p className="text-xs text-gray-500 truncate">{activeConv.driver.locality}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                        {activeConv.driver.locality}
+                      </p>
                     )}
                   </div>
                 </div>
                 {!isConnected && (
-                  <div className="flex items-center gap-1.5 text-xs text-amber-600 bg-amber-50 border border-amber-200/60 px-2.5 py-1 rounded-full flex-shrink-0">
-                    <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
-                    <span>Reconnecting...</span>
-                  </div>
+                  <span className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 px-2.5 py-0.5 rounded-md font-medium">
+                    Reconnecting...
+                  </span>
                 )}
               </header>
 
-              <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-gray-50/50">
+              <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-slate-50/70 dark:bg-slate-950/50">
                 {chatLoading ? (
                   <div className="flex justify-center py-10">
-                    <div className="animate-spin rounded-full h-8 w-8 border-2 border-blue-200 border-t-blue-600" />
+                    <div className="w-6 h-6 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-blue-600 animate-spin" />
                   </div>
-                ) : !messages?.length ? (
-                  <div className="text-center py-10">
-                    <p className="text-sm text-gray-400">No messages yet. Say hello!</p>
+                ) : messages.length === 0 ? (
+                  <div className="text-center py-10 text-xs text-slate-400">
+                    No messages yet. Say hello to start coordinating.
                   </div>
                 ) : (
                   messages.map((m) => {
@@ -341,14 +381,18 @@ export default function MessagesPage() {
                     return (
                       <div key={m._id} className={`flex ${mine ? "justify-end" : "justify-start"}`}>
                         <div
-                          className={`max-w-[75%] px-4 py-2.5 rounded-2xl text-sm ${
+                          className={`max-w-[75%] px-3.5 py-2.5 rounded-2xl text-sm ${
                             mine
                               ? "bg-blue-600 text-white rounded-br-sm"
-                              : "bg-white border border-gray-200 text-gray-800 rounded-bl-sm"
+                              : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 rounded-bl-sm"
                           }`}
                         >
                           <p className="whitespace-pre-wrap break-words">{m.text}</p>
-                          <p className={`text-[10px] mt-1 ${mine ? "text-blue-100" : "text-gray-400"}`}>
+                          <p
+                            className={`text-[10px] mt-1 ${
+                              mine ? "text-blue-100" : "text-slate-400"
+                            }`}
+                          >
                             {new Date(m.createdAt).toLocaleTimeString([], {
                               hour: "2-digit",
                               minute: "2-digit",
@@ -359,33 +403,34 @@ export default function MessagesPage() {
                     );
                   })
                 )}
-                
-                {/* Typing Indicator */}
+
                 {isTyping && (
                   <div className="flex justify-start">
-                    <div className="bg-gray-100 px-4 py-3 rounded-2xl rounded-bl-sm flex items-center gap-1.5 w-16">
-                      <div className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce [animation-delay:-0.3s]" />
-                      <div className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce [animation-delay:-0.15s]" />
-                      <div className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce" />
+                    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 py-2 rounded-xl text-xs text-slate-500 dark:text-slate-400">
+                      Typing...
                     </div>
                   </div>
                 )}
-                
+
                 <div ref={messagesEndRef} />
               </div>
 
-              <form onSubmit={handleSend} className="flex items-center gap-2 p-4 border-t border-gray-100 bg-white">
+              <form
+                onSubmit={handleSend}
+                className="flex items-center gap-2 p-3.5 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900"
+              >
                 <input
                   type="text"
                   value={text}
                   onChange={handleTyping}
-                  placeholder="Type a message..."
-                  className="flex-1 px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all duration-200"
+                  maxLength={4000}
+                  placeholder="Write a message..."
+                  className="flex-1 px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white placeholder:text-slate-400 outline-none focus:border-blue-500"
                 />
                 <button
                   type="submit"
                   disabled={!text.trim() || sending}
-                  className="p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 disabled:opacity-50 transition-all duration-200"
+                  className="p-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl disabled:opacity-45 cursor-pointer"
                   aria-label="Send message"
                 >
                   <HiPaperAirplane className="w-5 h-5" />

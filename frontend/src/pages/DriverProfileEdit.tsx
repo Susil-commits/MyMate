@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
 import BackButton from "../components/BackButton";
 import Avatar from "../components/Avatar";
 import api from "../api/axios";
@@ -23,7 +24,8 @@ interface DriverEditForm {
 }
 
 export default function DriverProfileEdit() {
-  const { user, loadUser } = useAuth();
+  const { user, loadUser, logout } = useAuth();
+  const navigate = useNavigate();
   const [form, setForm] = useState<DriverEditForm>({
     name: "",
     phone: "",
@@ -42,8 +44,13 @@ export default function DriverProfileEdit() {
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [pwForm, setPwForm] = useState({ currentPassword: "", newPassword: "", confirmPassword: "" });
+  const [pwForm, setPwForm] = useState({
+    currentPassword: "",
+    newPassword: "",
+    confirmPassword: "",
+  });
   const [savingPw, setSavingPw] = useState(false);
+  const [revokingSessions, setRevokingSessions] = useState(false);
 
   if (user !== prevUser) {
     setPrevUser(user);
@@ -62,7 +69,17 @@ export default function DriverProfileEdit() {
     });
   }
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
+  useEffect(() => {
+    return () => {
+      if (avatarPreview && avatarPreview.startsWith("blob:")) {
+        URL.revokeObjectURL(avatarPreview);
+      }
+    };
+  }, [avatarPreview]);
+
+  const handleChange = (
+    e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>
+  ) => {
     const { name, value } = e.target;
     setForm({ ...form, [name]: value });
   };
@@ -83,6 +100,9 @@ export default function DriverProfileEdit() {
       toast.error("Image must be under 5MB");
       return;
     }
+    if (avatarPreview && avatarPreview.startsWith("blob:")) {
+      URL.revokeObjectURL(avatarPreview);
+    }
     setAvatarFile(file);
     setAvatarPreview(URL.createObjectURL(file));
   };
@@ -95,8 +115,6 @@ export default function DriverProfileEdit() {
       Object.entries(form).forEach(([key, val]) => {
         if (key === "vehicleTypes") {
           (val as string[]).forEach((v) => formData.append("vehicleTypes", v));
-        } else if (key === "languages") {
-          formData.append("languages", val as string);
         } else {
           formData.append(key, String(val));
         }
@@ -109,11 +127,14 @@ export default function DriverProfileEdit() {
         formData.append("avatar", avatarFile);
       }
 
-      await api.put("/drivers/profile", formData);
+      await api.put("/drivers/profile", formData, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
       await loadUser();
       setAvatarFile(null);
       setAvatarPreview(null);
-      toast.success("Profile updated");
+      setLicenseFile(null);
+      toast.success("Partner profile updated");
     } catch (err: any) {
       toast.error(err.response?.data?.message || "Update failed");
     } finally {
@@ -133,14 +154,13 @@ export default function DriverProfileEdit() {
     }
     setSavingPw(true);
     try {
-      const { data } = await api.put("/users/change-password", {
+      await api.put("/users/change-password", {
         currentPassword: pwForm.currentPassword,
         newPassword: pwForm.newPassword,
       });
-      localStorage.setItem("token", data.token);
       await loadUser();
       setPwForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
-      toast.success("Password changed successfully");
+      toast.success("Password changed");
     } catch (err: any) {
       toast.error(err.response?.data?.message || "Failed to change password");
     } finally {
@@ -148,89 +168,143 @@ export default function DriverProfileEdit() {
     }
   };
 
+  const handleLogoutAllDevices = async () => {
+    setRevokingSessions(true);
+    try {
+      await api.post("/auth/logout-all");
+      toast.success("Signed out from all devices");
+      await logout();
+      navigate("/driver/login");
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || "Failed to revoke sessions");
+    } finally {
+      setRevokingSessions(false);
+    }
+  };
+
   return (
-    <div className="max-w-2xl mx-auto animate-fade-in">
-      <BackButton to="/driver/dashboard" label="Back to Dashboard" />
-      <h1 className="text-3xl font-extrabold text-gray-900">
-        Edit <span className="gradient-text">Profile</span>
-      </h1>
+    <div className="max-w-2xl mx-auto space-y-6 pb-10">
+      <div>
+        <BackButton to="/driver/dashboard" label="Back to Dashboard" />
+        <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white mt-3">
+          Partner Profile & KYC
+        </h1>
+      </div>
 
       {user?.kycStatus === "rejected" && (
-        <div className="mt-4 bg-red-50 border border-red-200 rounded-2xl p-5 animate-slide-in-left">
-          <div className="flex items-start gap-3">
-            <svg className="w-6 h-6 text-red-500 flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-            <div>
-              <p className="text-sm font-semibold text-red-800">KYC Verification Rejected</p>
-              <p className="text-sm text-red-600 mt-0.5">Your document verification was rejected. Please update your license image and contact support if needed. Your profile will be re-submitted for review after saving.</p>
-            </div>
-          </div>
+        <div className="bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 rounded-2xl p-5">
+          <p className="text-sm font-bold text-rose-800 dark:text-rose-200">
+            KYC Verification Rejected
+          </p>
+          <p className="text-xs text-rose-700 dark:text-rose-300 mt-1">
+            Upload a clear driving license image and click Save Changes to resubmit your profile for review.
+          </p>
         </div>
       )}
 
       {user?.kycStatus === "pending" && user?.profileCompleted && (
-        <div className="mt-4 bg-yellow-50 border border-yellow-200 rounded-2xl p-5 animate-slide-in-left">
-          <div className="flex items-start gap-3">
-            <svg className="w-6 h-6 text-yellow-500 flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-            <div>
-              <p className="text-sm font-semibold text-yellow-800">KYC Verification Pending</p>
-              <p className="text-sm text-yellow-600 mt-0.5">Your documents are being reviewed. You'll be notified once approved.</p>
-            </div>
-          </div>
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-2xl p-5">
+          <p className="text-sm font-bold text-amber-800 dark:text-amber-200">
+            KYC Verification Pending Review
+          </p>
+          <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">
+            Operations is reviewing your license document. You will receive an instant notification upon approval.
+          </p>
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="mt-6 bg-white rounded-2xl shadow-sm border border-gray-100 p-8 space-y-5">
-        <div className="flex items-center gap-4 pb-5 border-b border-gray-100">
+      <form
+        onSubmit={handleSubmit}
+        className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 space-y-5"
+      >
+        <div className="flex items-center gap-4 pb-5 border-b border-slate-100 dark:border-slate-800">
           <label className="cursor-pointer relative group">
-            <Avatar src={avatarPreview || user?.avatar} name={user?.name} size="lg" className="from-green-500 to-teal-600" />
-            <div className="absolute inset-0 rounded-2xl bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-              <span className="text-white text-xs font-semibold">Change</span>
+            <Avatar src={avatarPreview || user?.avatar} name={user?.name} size="lg" />
+            <div className="absolute inset-0 rounded-xl bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+              <span className="text-white text-xs font-semibold">Edit</span>
             </div>
-            <input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleAvatarChange} className="hidden" />
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              onChange={handleAvatarChange}
+              className="hidden"
+            />
           </label>
           <div>
-            <p className="text-lg font-bold text-gray-900">{user?.name}</p>
-            <p className="text-sm text-gray-500">{user?.email}</p>
+            <p className="text-lg font-bold text-slate-900 dark:text-white">{user?.name}</p>
+            <p className="text-sm text-slate-500 dark:text-slate-400">{user?.email}</p>
           </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <Field label="Name" name="name" value={form.name} onChange={handleChange} />
           <Field label="Phone" name="phone" value={form.phone} onChange={handleChange} />
-          <Field label="Nationality" name="nationality" value={form.nationality} onChange={handleChange} />
+          <Field
+            label="Nationality"
+            name="nationality"
+            value={form.nationality}
+            onChange={handleChange}
+          />
           <Field label="Locality" name="locality" value={form.locality} onChange={handleChange} />
-          <Field label="Experience (years)" name="experienceYears" type="number" value={form.experienceYears} onChange={handleChange} />
-          <Field label="Hourly Rate (₹)" name="hourlyRate" type="number" value={form.hourlyRate} onChange={handleChange} />
-          <Field label="Daily Rate (₹)" name="dailyRate" type="number" value={form.dailyRate} onChange={handleChange} />
+          <Field
+            label="Experience (years)"
+            name="experienceYears"
+            type="number"
+            value={form.experienceYears}
+            onChange={handleChange}
+          />
+          <Field
+            label="Hourly Rate (₹)"
+            name="hourlyRate"
+            type="number"
+            value={form.hourlyRate}
+            onChange={handleChange}
+          />
+          <Field
+            label="Daily Rate (₹)"
+            name="dailyRate"
+            type="number"
+            value={form.dailyRate}
+            onChange={handleChange}
+          />
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+              Availability
+            </label>
+            <select
+              name="availability"
+              value={form.availability}
+              onChange={handleChange}
+              className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white outline-none focus:border-emerald-500"
+            >
+              <option value="available">Available</option>
+              <option value="busy">Busy</option>
+              <option value="offline">Offline</option>
+            </select>
+          </div>
         </div>
 
-        <Field label="Languages (comma separated)" name="languages" value={form.languages} onChange={handleChange} />
+        <Field
+          label="Languages (comma-separated)"
+          name="languages"
+          value={form.languages}
+          onChange={handleChange}
+        />
 
         <div>
-          <label className="block text-sm font-semibold text-gray-700 mb-1.5">Availability</label>
-          <select name="availability" value={form.availability} onChange={handleChange} className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none transition-all duration-200">
-            <option value="available">Available</option>
-            <option value="busy">Busy</option>
-            <option value="offline">Offline</option>
-          </select>
-        </div>
-
-        <div>
-          <label className="block text-sm font-semibold text-gray-700 mb-2">Vehicle Types</label>
+          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-2">
+            Vehicle Types
+          </label>
           <div className="flex flex-wrap gap-2">
             {vehicleTypes.map((type) => (
               <button
                 key={type}
                 type="button"
                 onClick={() => handleVehicleToggle(type)}
-                className={`px-3 py-1.5 rounded-lg text-sm font-medium border transition-all duration-200 ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
                   form.vehicleTypes.includes(type)
-                    ? "bg-green-600 text-white border-green-600 shadow-sm"
-                    : "bg-white text-gray-600 border-gray-200 hover:bg-gray-50"
+                    ? "bg-emerald-600 text-white border-emerald-600"
+                    : "bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
                 }`}
               >
                 {type}
@@ -240,42 +314,46 @@ export default function DriverProfileEdit() {
         </div>
 
         <div>
-          <label className="block text-sm font-semibold text-gray-700 mb-1.5">Update License Image</label>
+          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+            Update Driving License Document
+          </label>
           <input
             type="file"
             accept="image/*,.pdf"
             onChange={(e) => setLicenseFile(e.target.files?.[0] || null)}
-            className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none transition-all duration-200 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
+            className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-700 dark:text-slate-200 file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-emerald-50 file:text-emerald-700 dark:file:bg-emerald-950/60 dark:file:text-emerald-300 cursor-pointer"
           />
         </div>
 
         <div>
-          <label className="block text-sm font-semibold text-gray-700 mb-1.5">Bio</label>
+          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+            Bio
+          </label>
           <textarea
             name="bio"
             value={form.bio}
             onChange={handleChange}
             maxLength={500}
             rows={3}
-            placeholder="Tell customers about yourself..."
-            className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none resize-none transition-all duration-200"
+            placeholder="Share transmission comfort and route expertise..."
+            className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white outline-none focus:border-emerald-500 resize-none"
           />
         </div>
 
-        <button type="submit" disabled={saving} className="w-full py-3.5 bg-green-600 text-white rounded-xl font-semibold hover:bg-green-700 disabled:opacity-50 transition-all duration-300 hover:-translate-y-0.5">
-          {saving ? (
-            <span className="flex items-center justify-center gap-2">
-              <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-              Saving...
-            </span>
-          ) : (
-            "Save Changes"
-          )}
+        <button
+          type="submit"
+          disabled={saving}
+          className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-semibold disabled:opacity-50 cursor-pointer"
+        >
+          {saving ? "Saving Changes..." : "Save Profile Changes"}
         </button>
       </form>
 
-      <form onSubmit={handlePasswordChange} className="mt-6 bg-white rounded-2xl shadow-sm border border-gray-100 p-8 space-y-5">
-        <h2 className="text-lg font-bold text-gray-900">Change Password</h2>
+      <form
+        onSubmit={handlePasswordChange}
+        className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 space-y-4"
+      >
+        <h2 className="text-lg font-bold text-slate-900 dark:text-white">Change Password</h2>
         <PasswordField
           label="Current Password"
           required
@@ -312,36 +390,61 @@ export default function DriverProfileEdit() {
             pwForm.newPassword.length >= 6
           }
         />
-        <button type="submit" disabled={savingPw} className="w-full py-3.5 bg-gray-800 text-white rounded-xl font-semibold hover:bg-gray-900 disabled:opacity-50 transition-all duration-300">
-          {savingPw ? "Changing..." : "Change Password"}
+        <button
+          type="submit"
+          disabled={savingPw}
+          className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white rounded-xl text-sm font-semibold disabled:opacity-50 cursor-pointer"
+        >
+          {savingPw ? "Updating..." : "Update Password"}
         </button>
       </form>
 
-      <div className="mt-6">
-        <TwoFactorSettings />
+      <TwoFactorSettings />
+
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">Active Sessions</h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            Immediately invalidate sessions across all signed-in devices.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleLogoutAllDevices}
+          disabled={revokingSessions}
+          className="px-4 py-2 border border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-50"
+        >
+          {revokingSessions ? "Revoking..." : "Sign Out All Devices"}
+        </button>
       </div>
     </div>
   );
 }
 
-interface FieldProps {
+function Field({
+  label,
+  name,
+  type = "text",
+  value,
+  onChange,
+}: {
   label: string;
   name: string;
   type?: string;
   value: string | number;
   onChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
-}
-
-function Field({ label, name, type = "text", value, onChange }: FieldProps) {
+}) {
   return (
     <div>
-      <label className="block text-sm font-semibold text-gray-700 mb-1.5">{label}</label>
+      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+        {label}
+      </label>
       <input
         type={type}
         name={name}
         value={value}
         onChange={onChange}
-        className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none transition-all duration-200"
+        className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white outline-none focus:border-emerald-500"
       />
     </div>
   );

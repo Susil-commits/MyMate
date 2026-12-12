@@ -4,15 +4,12 @@ import {
   HiReceiptTax,
   HiUserGroup,
   HiPlus,
-  HiCheckCircle,
   HiPrinter,
   HiMail,
   HiPhone,
   HiLocationMarker,
-  HiCurrencyRupee,
   HiShieldCheck,
   HiTrendingUp,
-  HiTrash,
   HiInformationCircle,
   HiCalendar,
 } from "react-icons/hi";
@@ -20,7 +17,7 @@ import api from "../api/axios";
 import { useAuth } from "../context/AuthContext";
 import toast from "react-hot-toast";
 import BackButton from "../components/BackButton";
-import { formatINR } from "../utils/constants";
+import { formatINR, resolveAssetUrl, newIdempotencyKey } from "../utils/constants";
 
 interface Organization {
   id: string;
@@ -195,7 +192,9 @@ export default function CorporateFleetPage(): React.ReactElement {
         costCenters: regForm.costCenters,
       };
 
-      const { data } = await api.post("/corporate/organization", payload);
+      const { data } = await api.post("/corporate/organization", payload, {
+        headers: { "Idempotency-Key": newIdempotencyKey() },
+      });
       toast.success(data.message || "Corporate organization registered successfully!");
       if (data.organization) {
         setOrg(data.organization);
@@ -237,7 +236,11 @@ export default function CorporateFleetPage(): React.ReactElement {
 
     setAddingMember(true);
     try {
-      const { data } = await api.post("/corporate/organization/members", { email });
+      const { data } = await api.post(
+        "/corporate/organization/members",
+        { email },
+        { headers: { "Idempotency-Key": newIdempotencyKey() } }
+      );
       toast.success(data.message || "Employee successfully enrolled!");
       setNewMemberEmail("");
       await fetchOrganization();
@@ -313,7 +316,9 @@ export default function CorporateFleetPage(): React.ReactElement {
 
     setSchedulingShift(true);
     try {
-      const { data } = await api.post("/corporate/organization/shifts", shiftForm);
+      const { data } = await api.post("/corporate/organization/shifts", shiftForm, {
+        headers: { "Idempotency-Key": newIdempotencyKey() },
+      });
       toast.success(data.message || "Chauffeur shift scheduled successfully!");
       setShowShiftModal(false);
       await fetchShifts();
@@ -533,6 +538,14 @@ export default function CorporateFleetPage(): React.ReactElement {
   }
 
   // Enrolled Corporate Dashboard View
+  const currentUserId = (user as { _id?: string; id?: string } | null)?._id ||
+    (user as { id?: string } | null)?.id ||
+    "";
+  const isOrgAdmin = Boolean(
+    org &&
+      ((currentUserId && org.adminUser === currentUserId) ||
+        membersList.some((m) => m.id === currentUserId && m.isAdmin))
+  );
   const budget = org.monthlyBudget || 0;
   const spend = org.currentMonthSpend || 0;
   const spendPercent = budget > 0 ? Math.min(100, Math.round((spend / budget) * 100)) : 0;
@@ -718,34 +731,41 @@ export default function CorporateFleetPage(): React.ReactElement {
       {/* Tab 2: Employee Roster */}
       {activeTab === "roster" && (
         <div className="space-y-6">
-          <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 p-6 shadow-sm">
-            <h3 className="text-base font-bold text-gray-900 dark:text-white mb-2">
-              Add Corporate Member
-            </h3>
-            <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
-              Enter the email address of any employee registered on MyMate to link them to this
-              corporate account.
-            </p>
+          {isOrgAdmin ? (
+            <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 p-6 shadow-sm">
+              <h3 className="text-base font-bold text-gray-900 dark:text-white mb-2">
+                Add Corporate Member
+              </h3>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
+                Enter the email address of any employee registered on MyMate to link them to this
+                corporate account.
+              </p>
 
-            <form onSubmit={handleAddMember} className="flex flex-col sm:flex-row gap-3">
-              <input
-                type="email"
-                required
-                placeholder="colleague@company.com"
-                value={newMemberEmail}
-                onChange={(e) => setNewMemberEmail(e.target.value)}
-                className="flex-1 px-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white text-sm focus:ring-2 focus:ring-blue-500 outline-none transition"
-              />
-              <button
-                type="submit"
-                disabled={addingMember}
-                className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold transition disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5"
-              >
-                <HiPlus className="w-4 h-4" />
-                {addingMember ? "Adding..." : "Add to Fleet"}
-              </button>
-            </form>
-          </div>
+              <form onSubmit={handleAddMember} className="flex flex-col sm:flex-row gap-3">
+                <input
+                  type="email"
+                  required
+                  placeholder="colleague@company.com"
+                  value={newMemberEmail}
+                  onChange={(e) => setNewMemberEmail(e.target.value)}
+                  className="flex-1 px-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white text-sm focus:ring-2 focus:ring-blue-500 outline-none transition"
+                />
+                <button
+                  type="submit"
+                  disabled={addingMember}
+                  className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold transition disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5"
+                >
+                  <HiPlus className="w-4 h-4" />
+                  {addingMember ? "Adding..." : "Add to Fleet"}
+                </button>
+              </form>
+            </div>
+          ) : (
+            <div className="bg-slate-50 dark:bg-slate-900/70 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 text-xs text-slate-600 dark:text-slate-300">
+              You are signed in as an authorized corporate passenger. Contact your organization
+              administrator to enroll or manage fleet team members.
+            </div>
+          )}
 
           <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-sm overflow-hidden">
             <div className="px-6 py-4 border-b border-gray-100 dark:border-gray-800 flex justify-between items-center">
@@ -760,9 +780,9 @@ export default function CorporateFleetPage(): React.ReactElement {
                     <div className="flex items-center gap-3">
                       {member.avatar ? (
                         <img
-                          src={member.avatar}
+                          src={resolveAssetUrl(member.avatar)}
                           alt={member.name}
-                          className="w-10 h-10 rounded-full object-cover border border-gray-200"
+                          className="w-10 h-10 rounded-full object-cover border border-gray-200 dark:border-gray-700"
                         />
                       ) : (
                         <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 text-white flex items-center justify-center font-bold text-sm">
@@ -849,13 +869,15 @@ export default function CorporateFleetPage(): React.ReactElement {
                 Dedicated driver assignments with automatic conflict detection and multi-day recurring dispatch.
               </p>
             </div>
-            <button
-              onClick={() => setShowShiftModal(true)}
-              className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold transition shadow-md flex items-center gap-2 cursor-pointer whitespace-nowrap"
-            >
-              <HiPlus className="w-4 h-4" />
-              Schedule Chauffeur
-            </button>
+            {isOrgAdmin && (
+              <button
+                onClick={() => setShowShiftModal(true)}
+                className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold transition shadow-md flex items-center gap-2 cursor-pointer whitespace-nowrap"
+              >
+                <HiPlus className="w-4 h-4" />
+                Schedule Chauffeur
+              </button>
+            )}
           </div>
 
           {loadingShifts ? (
@@ -872,12 +894,14 @@ export default function CorporateFleetPage(): React.ReactElement {
               <p className="text-xs text-gray-400 max-w-md mx-auto">
                 Schedule recurring multi-day drivers for executives, sales roadshows, or departmental logistics.
               </p>
-              <button
-                onClick={() => setShowShiftModal(true)}
-                className="mt-2 px-4 py-2 bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-300 rounded-xl text-xs font-bold hover:bg-blue-100 transition cursor-pointer"
-              >
-                + Schedule First Shift
-              </button>
+              {isOrgAdmin && (
+                <button
+                  onClick={() => setShowShiftModal(true)}
+                  className="mt-2 px-4 py-2 bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-300 rounded-xl text-xs font-bold hover:bg-blue-100 transition cursor-pointer"
+                >
+                  + Schedule First Shift
+                </button>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -890,9 +914,9 @@ export default function CorporateFleetPage(): React.ReactElement {
                     <div className="flex items-center gap-3">
                       {s.driverAvatar ? (
                         <img
-                          src={s.driverAvatar}
+                          src={resolveAssetUrl(s.driverAvatar)}
                           alt={s.driverName}
-                          className="w-11 h-11 rounded-full object-cover border border-gray-200"
+                          className="w-11 h-11 rounded-full object-cover border border-gray-200 dark:border-gray-700"
                         />
                       ) : (
                         <div className="w-11 h-11 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 text-white font-bold flex items-center justify-center text-sm">
@@ -954,7 +978,7 @@ export default function CorporateFleetPage(): React.ReactElement {
                     </span>
                   </div>
 
-                  {s.status === "confirmed" && (
+                  {isOrgAdmin && s.status === "confirmed" && (
                     <div className="flex justify-end pt-1">
                       <button
                         onClick={() => handleCancelShift(s.id)}
@@ -970,8 +994,8 @@ export default function CorporateFleetPage(): React.ReactElement {
           )}
 
           {/* Schedule Chauffeur Modal */}
-          {showShiftModal && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
+          {isOrgAdmin && showShiftModal && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
               <div className="bg-white dark:bg-gray-900 rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-gray-100 dark:border-gray-800 space-y-5 relative max-h-[90vh] overflow-y-auto">
                 <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 pb-4">
                   <h3 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
