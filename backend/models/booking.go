@@ -22,6 +22,7 @@ type Booking struct {
 	PickupLocation        string         `bson:"pickupLocation" json:"pickupLocation"`
 	PickupCoordinates     *LatLng        `bson:"pickupCoordinates,omitempty" json:"pickupCoordinates,omitempty"`
 	DropLocation          string         `bson:"dropLocation" json:"dropLocation"`
+	DropCoordinates       *LatLng        `bson:"dropCoordinates,omitempty" json:"dropCoordinates,omitempty"`
 	Stops                 []string       `bson:"stops" json:"stops"`
 	Purpose               string         `bson:"purpose" json:"purpose"`
 	BaseAmount            float64        `bson:"baseAmount" json:"baseAmount"`
@@ -29,6 +30,10 @@ type Booking struct {
 	TotalAmount           float64        `bson:"totalAmount" json:"totalAmount"`
 	PromoCode             string         `bson:"promoCode,omitempty" json:"promoCode,omitempty"`
 	DiscountAmount        float64        `bson:"discountAmount" json:"discountAmount"`
+	StartOTP              string         `bson:"startOtp,omitempty" json:"startOtp,omitempty"`
+	DriverCredited        bool           `bson:"driverCredited" json:"driverCredited"`
+	OrganizationID        *bson.ObjectID `bson:"organizationId,omitempty" json:"organizationId,omitempty"`
+	CostCenter            string         `bson:"costCenter,omitempty" json:"costCenter,omitempty"`
 	IsRecurring           bool           `bson:"isRecurring" json:"isRecurring"`
 	RecurringPattern      string         `bson:"recurringPattern" json:"recurringPattern"`
 	RecurringEndDate      *time.Time     `bson:"recurringEndDate,omitempty" json:"recurringEndDate,omitempty"`
@@ -36,6 +41,8 @@ type Booking struct {
 	CancellationReason    string         `bson:"cancellationReason" json:"cancellationReason"`
 	PaymentStatus         string         `bson:"paymentStatus" json:"paymentStatus"`
 	DriverArrivedNotified bool           `bson:"driverArrivedNotified" json:"driverArrivedNotified"`
+	SosTriggered          bool           `bson:"sosTriggered" json:"sosTriggered"`
+	SosTriggeredAt        *time.Time     `bson:"sosTriggeredAt,omitempty" json:"sosTriggeredAt,omitempty"`
 	CreatedAt             time.Time      `bson:"createdAt" json:"createdAt"`
 	UpdatedAt             time.Time      `bson:"updatedAt" json:"updatedAt"`
 

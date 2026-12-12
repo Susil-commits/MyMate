@@ -41,12 +41,16 @@ type Driver struct {
 	EmailVerificationExpire *time.Time    `bson:"emailVerificationExpire,omitempty" json:"-"`
 	AverageRating           float64       `bson:"averageRating" json:"averageRating"`
 	TotalReviews            int           `bson:"totalReviews" json:"totalReviews"`
+	TotalOffers             int           `bson:"totalOffers" json:"totalOffers"`
+	AcceptedOffers          int           `bson:"acceptedOffers" json:"acceptedOffers"`
+	LastTripCompletedAt     *time.Time    `bson:"lastTripCompletedAt,omitempty" json:"lastTripCompletedAt,omitempty"`
 	WalletBalance           float64       `bson:"walletBalance" json:"walletBalance"`
 	Role                    string        `bson:"role" json:"role"`
 	ResetPasswordToken      string        `bson:"resetPasswordToken,omitempty" json:"-"`
 	ResetPasswordExpire     *time.Time    `bson:"resetPasswordExpire,omitempty" json:"-"`
 	IsTwoFactorEnabled      bool          `bson:"isTwoFactorEnabled" json:"isTwoFactorEnabled"`
 	TwoFactorSecret         string        `bson:"twoFactorSecret,omitempty" json:"-"`
+	PendingTwoFactorSecret  string        `bson:"pendingTwoFactorSecret,omitempty" json:"-"`
 	DeletedAt               *time.Time    `bson:"deletedAt,omitempty" json:"deletedAt,omitempty"`
 	CreatedAt               time.Time     `bson:"createdAt" json:"createdAt"`
 	UpdatedAt               time.Time     `bson:"updatedAt" json:"updatedAt"`

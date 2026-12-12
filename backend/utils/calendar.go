@@ -8,6 +8,16 @@ import (
 	"mymate-backend/models"
 )
 
+func escapeICSText(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, "\r\n", `\n`)
+	s = strings.ReplaceAll(s, "\n", `\n`)
+	s = strings.ReplaceAll(s, "\r", "")
+	s = strings.ReplaceAll(s, ",", `\,`)
+	s = strings.ReplaceAll(s, ";", `\;`)
+	return s
+}
+
 func GenerateICS(booking *models.Booking, user *models.User, driver *models.Driver) string {
 	formatICSTime := func(t time.Time) string {
 		return t.UTC().Format("20060102T150405Z")
@@ -55,13 +65,13 @@ func GenerateICS(booking *models.Booking, user *models.User, driver *models.Driv
 		fmt.Sprintf("DTSTAMP:%s", now),
 		fmt.Sprintf("DTSTART:%s", formatICSTime(start)),
 		fmt.Sprintf("DTEND:%s", formatICSTime(end)),
-		fmt.Sprintf("SUMMARY:MyMate Booking with %s", driverName),
-		fmt.Sprintf("DESCRIPTION:Booking ID: %s\\nPickup: %s\\nDrop: %s\\nPurpose: %s", booking.ID.Hex(), booking.PickupLocation, booking.DropLocation, booking.Purpose),
-		fmt.Sprintf("LOCATION:%s", booking.PickupLocation),
+		fmt.Sprintf("SUMMARY:MyMate Booking with %s", escapeICSText(driverName)),
+		fmt.Sprintf("DESCRIPTION:Booking ID: %s\\nPickup: %s\\nDrop: %s\\nPurpose: %s", booking.ID.Hex(), escapeICSText(booking.PickupLocation), escapeICSText(booking.DropLocation), escapeICSText(booking.Purpose)),
+		fmt.Sprintf("LOCATION:%s", escapeICSText(booking.PickupLocation)),
 		"STATUS:CONFIRMED",
 		"ORGANIZER;CN=MyMate:mailto:noreply@mymate.com",
-		fmt.Sprintf("ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=%s:mailto:%s", userName, userEmail),
-		fmt.Sprintf("ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=%s:mailto:%s", driverName, driverEmail),
+		fmt.Sprintf("ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=%s:mailto:%s", escapeICSText(userName), escapeICSText(userEmail)),
+		fmt.Sprintf("ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=%s:mailto:%s", escapeICSText(driverName), escapeICSText(driverEmail)),
 		"END:VEVENT",
 		"END:VCALENDAR",
 	}

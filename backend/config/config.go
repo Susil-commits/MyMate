@@ -51,6 +51,7 @@ type Config struct {
 	CompanyPAN                 string
 	CompanyAddress             string
 	CompanySAC                 string
+	TrustedProxies             []string
 }
 
 var AppConfig *Config
@@ -100,6 +101,15 @@ func LoadConfig() *Config {
 		appEnv = getEnv("NODE_ENV", "development")
 	}
 
+	var trustedProxies []string
+	if rawProxies := getEnv("TRUSTED_PROXIES", ""); rawProxies != "" {
+		for _, p := range strings.Split(rawProxies, ",") {
+			if trimmed := strings.TrimSpace(p); trimmed != "" {
+				trustedProxies = append(trustedProxies, trimmed)
+			}
+		}
+	}
+
 	AppConfig = &Config{
 		Port:                  port,
 		AppEnv:                appEnv,
@@ -142,6 +152,11 @@ func LoadConfig() *Config {
 		CompanyPAN:            getEnv("PLATFORM_COMPANY_PAN", "AABCM9999Z"),
 		CompanyAddress:        getEnv("PLATFORM_COMPANY_ADDRESS", "DLF Cyber City, Sector 24, Gurugram, Haryana - 122002"),
 		CompanySAC:            getEnv("PLATFORM_COMPANY_SAC", "9964"),
+		TrustedProxies:        trustedProxies,
+	}
+
+	if AppConfig.AppEnv == "production" && AppConfig.JWTSecret == "mymate_jwt_2026_key" {
+		log.Fatal("FATAL SECURITY ERROR: JWT_SECRET must be explicitly configured in production")
 	}
 
 	if AppConfig.MongoURI == "" && AppConfig.AppEnv != "test" {

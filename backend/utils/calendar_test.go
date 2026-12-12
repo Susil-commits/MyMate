@@ -45,7 +45,10 @@ func TestGenerateICS(t *testing.T) {
 	if !strings.Contains(ics, "SUMMARY:MyMate Booking with Test Driver") {
 		t.Errorf("Expected ICS to contain event summary")
 	}
-	if !strings.Contains(ics, "LOCATION:Marine Drive, Mumbai") {
-		t.Errorf("Expected ICS to contain location")
+	if !strings.Contains(ics, `LOCATION:Marine Drive\, Mumbai`) {
+		t.Errorf("Expected ICS to contain escaped location, got:\n%s", ics)
+	}
+	if strings.Contains(ics, "\r\nEvil:") {
+		t.Errorf("Expected ICS to neutralize CRLF injection")
 	}
 }

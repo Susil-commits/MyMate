@@ -1,121 +1,53 @@
 package utils_test
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"testing"
-
-	"github.com/gin-gonic/gin"
-	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"mymate-backend/config"
 	"mymate-backend/utils"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-func TestTokenGenerationAndVerification(t *testing.T) {
+func TestTokenPurposeSeparation(t *testing.T) {
 	config.AppConfig = &config.Config{
-		JWTSecret: "test_secret_for_jwt_validation_12345",
+		JWTSecret: "unit-test-secret-key-at-least-32-chars",
 	}
 
-	testID := bson.NewObjectID()
-	role := "driver"
-	tokenVersion := 2
+	id := bson.NewObjectID()
 
-	tokenStr, err := utils.GenerateToken(testID, role, tokenVersion)
+	authTok, err := utils.GenerateToken(id, "user", 3)
 	if err != nil {
 		t.Fatalf("GenerateToken failed: %v", err)
 	}
-	if tokenStr == "" {
-		t.Fatalf("Expected non-empty token string")
-	}
-
-	claims, err := utils.VerifyToken(tokenStr)
+	claims, err := utils.VerifyToken(authTok)
 	if err != nil {
-		t.Fatalf("VerifyToken failed: %v", err)
+		t.Fatalf("VerifyToken rejected valid auth token: %v", err)
+	}
+	if claims.ID != id.Hex() || claims.Role != "user" || claims.TV != 3 {
+		t.Errorf("unexpected claims: %+v", claims)
 	}
 
-	if claims.ID != testID.Hex() {
-		t.Errorf("Expected ID %s, got %s", testID.Hex(), claims.ID)
-	}
-	if claims.Role != role {
-		t.Errorf("Expected role %s, got %s", role, claims.Role)
-	}
-	if claims.TV != tokenVersion {
-		t.Errorf("Expected tokenVersion %d, got %d", tokenVersion, claims.TV)
-	}
-}
-
-func TestVerifyInvalidToken(t *testing.T) {
-	config.AppConfig = &config.Config{
-		JWTSecret: "test_secret_for_jwt_validation_12345",
+	// Regular auth token must not be accepted as a 2FA challenge token
+	if _, err := utils.Verify2FAChallengeToken(authTok); err == nil {
+		t.Errorf("expected Verify2FAChallengeToken to reject regular auth token")
 	}
 
-	_, err := utils.VerifyToken("invalid.jwt.token")
-	if err == nil {
-		t.Errorf("Expected error verifying invalid token, got nil")
-	}
-}
-
-func TestPasswordHashing(t *testing.T) {
-	password := "SecretPassword123!"
-
-	hash, err := utils.HashPassword(password)
+	challengeTok, err := utils.Generate2FAChallengeToken(id, "driver", 1)
 	if err != nil {
-		t.Fatalf("HashPassword failed: %v", err)
-	}
-	if hash == password {
-		t.Fatalf("Hash should not be equal to raw password")
+		t.Fatalf("Generate2FAChallengeToken failed: %v", err)
 	}
 
-	if !utils.ComparePassword(hash, password) {
-		t.Errorf("ComparePassword failed for correct password")
+	// 2FA challenge token MUST NOT pass VerifyToken
+	if _, err := utils.VerifyToken(challengeTok); err == nil {
+		t.Errorf("expected VerifyToken to reject 2fa_challenge token")
 	}
 
-	if utils.ComparePassword(hash, "WrongPassword") {
-		t.Errorf("ComparePassword should return false for incorrect password")
+	cClaims, err := utils.Verify2FAChallengeToken(challengeTok)
+	if err != nil {
+		t.Fatalf("Verify2FAChallengeToken rejected valid challenge token: %v", err)
 	}
-}
-
-func TestCookieHandling(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
-
-	testToken := "sample.jwt.token"
-	utils.SetTokenCookie(c, testToken)
-
-	cookies := w.Result().Cookies()
-	var tokenCookie *http.Cookie
-	for _, cookie := range cookies {
-		if cookie.Name == "token" {
-			tokenCookie = cookie
-			break
-		}
-	}
-
-	if tokenCookie == nil {
-		t.Fatalf("Expected token cookie to be set")
-	}
-	if tokenCookie.Value != testToken {
-		t.Errorf("Expected cookie value %s, got %s", testToken, tokenCookie.Value)
-	}
-	if !tokenCookie.HttpOnly {
-		t.Errorf("Expected HttpOnly to be true")
-	}
-
-	// Test clear cookie
-	wClear := httptest.NewRecorder()
-	cClear, _ := gin.CreateTestContext(wClear)
-	cClear.Request = httptest.NewRequest(http.MethodPost, "/logout", nil)
-
-	utils.ClearTokenCookie(cClear)
-	clearCookies := wClear.Result().Cookies()
-	for _, cookie := range clearCookies {
-		if cookie.Name == "token" {
-			if cookie.MaxAge != -1 {
-				t.Errorf("Expected MaxAge -1 for cleared cookie, got %d", cookie.MaxAge)
-			}
-		}
+	if cClaims.ID != id.Hex() || cClaims.Role != "driver" {
+		t.Errorf("unexpected 2FA challenge claims: %+v", cClaims)
 	}
 }

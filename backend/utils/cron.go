@@ -2,7 +2,10 @@ package utils
 
 import (
 	"context"
+	"fmt"
 	"log"
+	"os"
+	"sync"
 	"time"
 
 	"mymate-backend/config"
@@ -10,31 +13,72 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
+var (
+	cronStopCh chan struct{}
+	cronMu     sync.Mutex
+)
+
 func StartCronJobs() {
+	cronMu.Lock()
+	defer cronMu.Unlock()
+
+	if cronStopCh != nil {
+		return
+	}
+	cronStopCh = make(chan struct{})
+	stopCh := cronStopCh
+
 	go func() {
 		ticker := time.NewTicker(1 * time.Hour)
 		defer ticker.Stop()
 
-		for range ticker.C {
-			cleanStaleBookings()
+		for {
+			select {
+			case <-stopCh:
+				log.Println("[Cron] Background cron jobs stopped.")
+				return
+			case <-ticker.C:
+				cleanStaleBookings()
+			}
 		}
 	}()
 
 	log.Println("[Cron] Background cron jobs initialized.")
 }
 
+func StopCronJobs() {
+	cronMu.Lock()
+	defer cronMu.Unlock()
+	if cronStopCh != nil {
+		close(cronStopCh)
+		cronStopCh = nil
+	}
+}
+
 func cleanStaleBookings() {
 	if config.DB == nil {
 		return
 	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	// Distributed leader lock across pods so only one replica executes hourly cleanup
+	hostname, _ := os.Hostname()
+	lockOwner := fmt.Sprintf("%s-%d", hostname, time.Now().UnixNano())
+	acquired, err := config.AcquireLock(ctx, "lock:cron:stale_bookings", lockOwner, 50*time.Minute)
+	if err != nil || !acquired {
+		return
+	}
+	defer config.ReleaseLock(context.Background(), "lock:cron:stale_bookings", lockOwner)
+
 	twentyFourHoursAgo := time.Now().Add(-24 * time.Hour)
 
+	// Cancel pending bookings created >24h ago whose scheduled start date has already passed (or is >24h stale)
 	filter := bson.D{
 		{Key: "status", Value: "pending"},
 		{Key: "createdAt", Value: bson.D{{Key: "$lt", Value: twentyFourHoursAgo}}},
+		{Key: "startDate", Value: bson.D{{Key: "$lt", Value: time.Now()}}},
 	}
 
 	update := bson.D{

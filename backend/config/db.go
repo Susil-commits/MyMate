@@ -83,9 +83,25 @@ func initIndexes(db *mongo.Database) {
 		{
 			Keys: bson.D{{Key: "createdAt", Value: -1}},
 		},
+		{
+			Keys:    bson.D{{Key: "resetPasswordToken", Value: 1}},
+			Options: options.Index().SetSparse(true),
+		},
+		{
+			Keys:    bson.D{{Key: "emailVerificationToken", Value: 1}},
+			Options: options.Index().SetSparse(true),
+		},
 	})
 
-	// 2. Drivers Indexes (including 2dsphere on location and compound search indexes)
+	// 1b. Admins Indexes
+	_, _ = db.Collection("admins").Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{
+			Keys:    bson.D{{Key: "email", Value: 1}},
+			Options: options.Index().SetUnique(true),
+		},
+	})
+
+	// 2. Drivers Indexes (including 2dsphere, text search, and compound search indexes)
 	_, _ = db.Collection("drivers").Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{
 			Keys:    bson.D{{Key: "email", Value: 1}},
@@ -100,8 +116,17 @@ func initIndexes(db *mongo.Database) {
 		},
 		{
 			Keys: bson.D{
+				{Key: "name", Value: "text"},
+				{Key: "locality", Value: "text"},
+				{Key: "bio", Value: "text"},
+				{Key: "vehicleTypes", Value: "text"},
+			},
+		},
+		{
+			Keys: bson.D{
 				{Key: "kycStatus", Value: 1},
 				{Key: "isActive", Value: 1},
+				{Key: "deletedAt", Value: 1},
 				{Key: "averageRating", Value: -1},
 			},
 		},
@@ -111,6 +136,14 @@ func initIndexes(db *mongo.Database) {
 				{Key: "availability", Value: 1},
 			},
 		},
+		{
+			Keys:    bson.D{{Key: "resetPasswordToken", Value: 1}},
+			Options: options.Index().SetSparse(true),
+		},
+		{
+			Keys:    bson.D{{Key: "emailVerificationToken", Value: 1}},
+			Options: options.Index().SetSparse(true),
+		},
 	})
 
 	// 3. Bookings Indexes
@@ -119,13 +152,25 @@ func initIndexes(db *mongo.Database) {
 			Keys: bson.D{{Key: "user", Value: 1}, {Key: "status", Value: 1}},
 		},
 		{
+			Keys: bson.D{{Key: "user", Value: 1}, {Key: "createdAt", Value: -1}},
+		},
+		{
 			Keys: bson.D{{Key: "driver", Value: 1}, {Key: "status", Value: 1}},
+		},
+		{
+			Keys: bson.D{{Key: "driver", Value: 1}, {Key: "createdAt", Value: -1}},
+		},
+		{
+			Keys: bson.D{{Key: "user", Value: 1}, {Key: "driver", Value: 1}, {Key: "status", Value: 1}},
 		},
 		{
 			Keys: bson.D{{Key: "createdAt", Value: -1}},
 		},
 		{
 			Keys: bson.D{{Key: "status", Value: 1}, {Key: "createdAt", Value: 1}},
+		},
+		{
+			Keys: bson.D{{Key: "paymentStatus", Value: 1}, {Key: "createdAt", Value: -1}},
 		},
 	})
 
@@ -136,18 +181,25 @@ func initIndexes(db *mongo.Database) {
 			Options: options.Index().SetSparse(true),
 		},
 		{
-			Keys: bson.D{{Key: "booking", Value: 1}},
+			Keys: bson.D{{Key: "razorpayOrderId", Value: 1}, {Key: "user", Value: 1}, {Key: "status", Value: 1}},
+		},
+		{
+			Keys: bson.D{{Key: "booking", Value: 1}, {Key: "status", Value: 1}},
 		},
 	})
 
 	// 5. Reviews Index
 	_, _ = db.Collection("reviews").Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{
+			Keys:    bson.D{{Key: "booking", Value: 1}},
+			Options: options.Index().SetUnique(true),
+		},
+		{
 			Keys:    bson.D{{Key: "user", Value: 1}, {Key: "booking", Value: 1}},
 			Options: options.Index().SetUnique(true),
 		},
 		{
-			Keys: bson.D{{Key: "driver", Value: 1}},
+			Keys: bson.D{{Key: "driver", Value: 1}, {Key: "createdAt", Value: -1}},
 		},
 	})
 
@@ -165,12 +217,21 @@ func initIndexes(db *mongo.Database) {
 			Keys:    bson.D{{Key: "user", Value: 1}, {Key: "driver", Value: 1}},
 			Options: options.Index().SetUnique(true),
 		},
+		{
+			Keys: bson.D{{Key: "user", Value: 1}, {Key: "lastMessageAt", Value: -1}},
+		},
+		{
+			Keys: bson.D{{Key: "driver", Value: 1}, {Key: "lastMessageAt", Value: -1}},
+		},
 	})
 
 	// 8. Notifications Index
 	_, _ = db.Collection("notifications").Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{
-			Keys: bson.D{{Key: "user", Value: 1}, {Key: "read", Value: 1}, {Key: "createdAt", Value: -1}},
+			Keys: bson.D{{Key: "user", Value: 1}, {Key: "userModel", Value: 1}, {Key: "read", Value: 1}, {Key: "createdAt", Value: -1}},
+		},
+		{
+			Keys: bson.D{{Key: "user", Value: 1}, {Key: "userModel", Value: 1}, {Key: "createdAt", Value: -1}},
 		},
 	})
 
@@ -179,18 +240,39 @@ func initIndexes(db *mongo.Database) {
 		{
 			Keys: bson.D{
 				{Key: "owner", Value: 1},
+				{Key: "ownerModel", Value: 1},
 				{Key: "createdAt", Value: -1},
 			},
 		},
 	})
 
-	// 10. Messages Index (Optimizes chat retrieval per conversation)
+	// 10. Messages Index (Optimizes chat retrieval and unread counts per conversation)
 	_, _ = db.Collection("messages").Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{
 			Keys: bson.D{
 				{Key: "conversation", Value: 1},
 				{Key: "createdAt", Value: 1},
 			},
+		},
+		{
+			Keys: bson.D{
+				{Key: "conversation", Value: 1},
+				{Key: "read", Value: 1},
+				{Key: "senderModel", Value: 1},
+			},
+		},
+	})
+
+	// 11. Promo Codes & Audit Logs Indexes
+	_, _ = db.Collection("promocodes").Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{
+			Keys:    bson.D{{Key: "code", Value: 1}},
+			Options: options.Index().SetUnique(true),
+		},
+	})
+	_, _ = db.Collection("audit_logs").Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{
+			Keys: bson.D{{Key: "createdAt", Value: -1}},
 		},
 	})
 

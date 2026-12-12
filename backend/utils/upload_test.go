@@ -41,7 +41,8 @@ func TestSaveValidatedUpload_Scenarios(t *testing.T) {
 	t.Run("Accepts safe JPG image and neutralizes path traversal filename", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
-		c.Request = buildMultipartRequest(t, "avatar", "../../evil/hack.jpg", []byte("fake-jpg-bytes"))
+		validJPG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01}
+		c.Request = buildMultipartRequest(t, "avatar", "../../evil/hack.jpg", validJPG)
 
 		destDir := filepath.Join(tempDir, "avatars")
 		url, safeName, status, err := utils.SaveValidatedUpload(
@@ -58,6 +59,19 @@ func TestSaveValidatedUpload_Scenarios(t *testing.T) {
 		}
 		if _, statErr := os.Stat(filepath.Join(destDir, safeName)); statErr != nil {
 			t.Errorf("expected saved file to exist on disk: %v", statErr)
+		}
+	})
+
+	t.Run("Rejects spoofed MIME header masquerading as JPG", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = buildMultipartRequest(t, "avatar", "spoof.jpg", []byte("<html><script>alert(1)</script></html>"))
+
+		_, _, status, err := utils.SaveValidatedUpload(
+			c, "avatar", filepath.Join(tempDir, "avatars"), "driver123", utils.DefaultImageExtensions, 1024*1024,
+		)
+		if err == nil || status != http.StatusBadRequest {
+			t.Errorf("expected 400 Bad Request for spoofed content type, got status=%d err=%v", status, err)
 		}
 	})
 

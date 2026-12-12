@@ -91,3 +91,20 @@ func GeoSearchNearbyDrivers(ctx context.Context, key string, userLng, userLat, r
 	}
 	return RedisClient.GeoRadius(ctx, key, userLng, userLat, query).Result()
 }
+
+// AcquireLock acquires a distributed lock using Redis SETNX + TTL (for multi-pod cron/jobs).
+func AcquireLock(ctx context.Context, key, owner string, ttl time.Duration) (bool, error) {
+	if RedisClient == nil {
+		return true, nil // Single-instance mode when Redis is not configured
+	}
+	return RedisClient.SetNX(ctx, key, owner, ttl).Result()
+}
+
+// ReleaseLock releases a distributed lock only if still owned by the caller.
+func ReleaseLock(ctx context.Context, key, owner string) {
+	if RedisClient == nil {
+		return
+	}
+	const luaScript = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`
+	_ = RedisClient.Eval(ctx, luaScript, []string{key}, owner).Err()
+}

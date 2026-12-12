@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/segmentio/kafka-go"
@@ -23,9 +24,11 @@ const (
 )
 
 var (
-	kafkaWriter *kafka.Writer
-	kafkaReader *kafka.Reader
-	kafkaActive bool
+	kafkaWriter    *kafka.Writer
+	kafkaReaders   []*kafka.Reader
+	kafkaReadersMu sync.Mutex
+	kafkaCancel    context.CancelFunc
+	kafkaActive    bool
 )
 
 func InitKafka() {
@@ -111,6 +114,11 @@ func StartKafkaConsumer(dialer *kafka.Dialer) {
 		return
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	kafkaReadersMu.Lock()
+	kafkaCancel = cancel
+	kafkaReadersMu.Unlock()
+
 	topics := []string{TopicBookingCreated, TopicPaymentCompleted}
 	for _, topic := range topics {
 		go func(t string) {
@@ -124,14 +132,17 @@ func StartKafkaConsumer(dialer *kafka.Dialer) {
 				Dialer:      dialer,
 				StartOffset: kafka.LastOffset,
 			})
+			kafkaReadersMu.Lock()
+			kafkaReaders = append(kafkaReaders, reader)
+			kafkaReadersMu.Unlock()
 			defer reader.Close()
 
 			log.Printf("[Kafka Consumer] Listening on topic: %s (Group: %s)", t, cfg.KafkaGroupID)
 
 			for {
-				msg, err := reader.ReadMessage(context.Background())
+				msg, err := reader.ReadMessage(ctx)
 				if err != nil {
-					// Reader closed or timeout
+					// Reader closed or context cancelled
 					break
 				}
 
@@ -182,10 +193,22 @@ func IsKafkaConnected() bool {
 }
 
 func StopKafka() {
+	kafkaReadersMu.Lock()
+	if kafkaCancel != nil {
+		kafkaCancel()
+		kafkaCancel = nil
+	}
+	for _, r := range kafkaReaders {
+		if r != nil {
+			_ = r.Close()
+		}
+	}
+	kafkaReaders = nil
+	kafkaReadersMu.Unlock()
+
 	if kafkaWriter != nil {
 		_ = kafkaWriter.Close()
+		kafkaWriter = nil
 	}
-	if kafkaReader != nil {
-		_ = kafkaReader.Close()
-	}
+	kafkaActive = false
 }

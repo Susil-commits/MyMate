@@ -35,6 +35,7 @@ type User struct {
 	ResetPasswordExpire     *time.Time    `bson:"resetPasswordExpire,omitempty" json:"-"`
 	IsTwoFactorEnabled      bool          `bson:"isTwoFactorEnabled" json:"isTwoFactorEnabled"`
 	TwoFactorSecret         string        `bson:"twoFactorSecret,omitempty" json:"-"`
+	PendingTwoFactorSecret  string        `bson:"pendingTwoFactorSecret,omitempty" json:"-"`
 	WalletBalance           float64       `bson:"walletBalance" json:"walletBalance"`
 	DeletedAt               *time.Time    `bson:"deletedAt,omitempty" json:"deletedAt,omitempty"`
 	CreatedAt               time.Time     `bson:"createdAt" json:"createdAt"`
