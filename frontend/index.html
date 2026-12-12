@@ -3,61 +3,113 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
-    <link rel="mask-icon" href="/mask-icon.svg" color="#2563eb">
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+    <link rel="mask-icon" href="/mask-icon.svg" color="#2563eb" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    
-    <title>MyMate - Hire Drivers</title>
-    <meta name="title" content="MyMate - Hire Drivers" />
-    <meta name="description" content="MyMate - Hire trusted drivers near you. Connect with experienced, verified local drivers for daily commutes or outstation trips." />
+
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("theme");
+          var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+          if (stored === "dark" || (!stored && prefersDark)) {
+            document.documentElement.classList.add("dark");
+          }
+        } catch (e) {}
+      })();
+    </script>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+
+    <title>MyMate — Verified Chauffeurs & Fleet Mobility</title>
+    <meta name="title" content="MyMate — Verified Chauffeurs & Fleet Mobility" />
+    <meta
+      name="description"
+      content="Hire KYC-verified personal chauffeurs on hourly, monthly, or corporate shift retainers with live GPS tracking and transparent UPI payouts."
+    />
     <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#1e293b" media="(prefers-color-scheme: dark)" />
-
-    <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://mymate.com/" />
-    <meta property="og:title" content="MyMate - Hire Drivers" />
-    <meta property="og:description" content="MyMate - Hire trusted drivers near you. Connect with experienced, verified local drivers for daily commutes or outstation trips." />
-    <meta property="og:image" content="https://mymate.com/og-image.jpg" />
-
-    <meta property="twitter:card" content="summary_large_image" />
-    <meta property="twitter:url" content="https://mymate.com/" />
-    <meta property="twitter:title" content="MyMate - Hire Drivers" />
-    <meta property="twitter:description" content="MyMate - Hire trusted drivers near you. Connect with experienced, verified local drivers for daily commutes or outstation trips." />
-    <meta property="twitter:image" content="https://mymate.com/og-image.jpg" />
+    <meta name="theme-color" content="#090d16" media="(prefers-color-scheme: dark)" />
   </head>
   <body>
-    <noscript>You need to enable JavaScript to run this app.</noscript>
+    <noscript>You need to enable JavaScript to run MyMate.</noscript>
     <div id="root">
       <style>
-        .initial-loader-wrapper { display: flex; flex-direction: column; min-height: 100vh; background-color: white; font-family: system-ui, -apple-system, sans-serif; }
-        .initial-nav { height: 64px; border-bottom: 1px solid #f3f4f6; display: flex; align-items: center; padding: 0 1.5rem; }
-        .initial-logo { width: 120px; height: 24px; background-color: #f3f4f6; border-radius: 4px; animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
-        .initial-content { flex: 1; padding: 2rem 1.5rem; max-width: 1200px; margin: 0 auto; width: 100%; }
-        .initial-title { width: 250px; height: 40px; background-color: #f3f4f6; border-radius: 8px; margin-bottom: 2rem; animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
-        .initial-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 1.5rem; }
-        .initial-card { border-radius: 1rem; border: 1px solid #f3f4f6; overflow: hidden; }
-        .initial-img { height: 200px; background-color: #f3f4f6; animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
-        .initial-body { padding: 1rem; }
-        .initial-line { height: 16px; background-color: #f3f4f6; border-radius: 4px; margin-bottom: 0.75rem; animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
-        .initial-line.short { width: 60%; }
-        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .5; } }
+        .initial-loader-wrapper {
+          display: flex;
+          flex-direction: column;
+          min-height: 100vh;
+          background-color: #f8fafc;
+          color: #0f172a;
+          font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+        }
+        html.dark .initial-loader-wrapper {
+          background-color: #090d16;
+          color: #f8fafc;
+        }
+        .initial-nav {
+          height: 64px;
+          border-bottom: 1px solid #e2e8f0;
+          display: flex;
+          align-items: center;
+          padding: 0 1.5rem;
+          background-color: #ffffff;
+        }
+        html.dark .initial-nav {
+          background-color: #0f1623;
+          border-bottom-color: #1e293b;
+        }
+        .initial-content {
+          flex: 1;
+          padding: 2rem 1.5rem;
+          max-width: 1200px;
+          margin: 0 auto;
+          width: 100%;
+        }
+        .initial-bar {
+          height: 36px;
+          width: 240px;
+          border-radius: 8px;
+          background: #e2e8f0;
+          margin-bottom: 1.5rem;
+          animation: pulse 1.6s ease-in-out infinite;
+        }
+        html.dark .initial-bar,
+        html.dark .initial-card {
+          background: #131c2e;
+          border-color: #1e293b;
+        }
+        .initial-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+          gap: 1.25rem;
+        }
+        .initial-card {
+          height: 220px;
+          border-radius: 12px;
+          background: #ffffff;
+          border: 1px solid #e2e8f0;
+          animation: pulse 1.6s ease-in-out infinite;
+        }
+        @keyframes pulse {
+          0%, 100% { opacity: 1; }
+          50% { opacity: 0.55; }
+        }
       </style>
       <div class="initial-loader-wrapper">
         <div class="initial-nav">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right:8px; color: #3b82f6;">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M12 2L2 7l10 5 10-5-10-5z"></path>
-            <path stroke-linecap="round" stroke-linejoin="round" d="M2 17l10 5 10-5"></path>
-            <path stroke-linecap="round" stroke-linejoin="round" d="M2 12l10 5 10-5"></path>
-          </svg>
-          <div style="font-weight: bold; font-size: 1.25rem; color: #111827; letter-spacing: -0.025em;">MyMate</div>
+          <div style="font-weight: 800; font-size: 1.125rem; letter-spacing: -0.025em;">MyMate</div>
         </div>
         <div class="initial-content">
-          <div class="initial-title"></div>
+          <div class="initial-bar"></div>
           <div class="initial-grid">
-            <div class="initial-card"><div class="initial-img"></div><div class="initial-body"><div class="initial-line"></div><div class="initial-line short"></div></div></div>
-            <div class="initial-card"><div class="initial-img"></div><div class="initial-body"><div class="initial-line"></div><div class="initial-line short"></div></div></div>
-            <div class="initial-card"><div class="initial-img"></div><div class="initial-body"><div class="initial-line"></div><div class="initial-line short"></div></div></div>
-            <div class="initial-card"><div class="initial-img"></div><div class="initial-body"><div class="initial-line"></div><div class="initial-line short"></div></div></div>
+            <div class="initial-card"></div>
+            <div class="initial-card"></div>
+            <div class="initial-card"></div>
           </div>
         </div>
       </div>

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
-import api from "../api/axios";
+import api, { ensureCsrfToken } from "../api/axios";
 
 export type UserRole = "user" | "driver" | "admin";
 
@@ -11,6 +11,7 @@ export interface AuthUser {
   phone?: string;
   role?: UserRole;
   profileCompleted?: boolean;
+  isVerified?: boolean;
   avatar?: { url?: string; publicId?: string };
   walletBalance?: number;
   locality?: string;
@@ -45,9 +46,10 @@ export interface AdminCodeCredentials {
 }
 
 export interface TwoFactorLoginCredentials {
-  email: string;
+  email?: string;
   token: string;
-  role: "user" | "driver";
+  role?: "user" | "driver";
+  challengeToken?: string;
 }
 
 export type LoginCredentials =
@@ -57,6 +59,7 @@ export type LoginCredentials =
 
 export interface TwoFactorChallengeResponse {
   requires2FA: true;
+  challengeToken: string;
   role: "user" | "driver";
   email: string;
   message?: string;
@@ -76,6 +79,7 @@ export type AuthResponse = TwoFactorChallengeResponse | AuthSuccessResponse;
 
 export interface Verify2FAPayload {
   token: string;
+  challengeToken: string;
   email?: string;
   role?: "user" | "driver";
 }
@@ -175,10 +179,13 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       setNeedsProfileCompletion(
         data.role !== "admin" && Boolean(data.user && !data.user.profileCompleted)
       );
+      if (data.user) {
+        ensureCsrfToken(false);
+      }
     } catch {
-      // If 401 or network error, not logged in
       setUser(null);
       setRole(null);
+      setNeedsProfileCompletion(false);
     } finally {
       setLoading(false);
     }
@@ -193,13 +200,15 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     credentials: LoginCredentials
   ): Promise<AuthResponse> => {
     const { data } = await api.post<AuthResponse>(endpoint, credentials);
-    if (data.requires2FA) {
+    if ("requires2FA" in data && data.requires2FA) {
       return data;
     }
-    const resolvedUser = (data.user || data.driver || data.admin || { role: data.role }) as AuthUser;
+    const success = data as AuthSuccessResponse;
+    const resolvedUser = (success.user || success.driver || success.admin || { role: success.role }) as AuthUser;
     setUser(resolvedUser);
-    setRole(data.role);
-    setNeedsProfileCompletion(data.needsProfileCompletion || false);
+    setRole(success.role);
+    setNeedsProfileCompletion(success.needsProfileCompletion || false);
+    ensureCsrfToken(true);
     return data;
   };
 
@@ -212,6 +221,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     setUser(resolvedUser);
     setRole(data.role);
     setNeedsProfileCompletion(data.needsProfileCompletion || false);
+    ensureCsrfToken(true);
     return data;
   };
 
@@ -227,7 +237,11 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     endpoint: string,
     formData: CompleteProfilePayload
   ): Promise<CompleteProfileResponse> => {
-    const { data } = await api.put<CompleteProfileResponse>(endpoint, formData);
+    const config =
+      formData instanceof FormData
+        ? { headers: { "Content-Type": "multipart/form-data" } }
+        : undefined;
+    const { data } = await api.put<CompleteProfileResponse>(endpoint, formData, config);
     const updatedUser = (data.user || data.driver) as AuthUser | undefined;
     if (updatedUser) {
       setUser(updatedUser);
@@ -239,8 +253,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const logout = async (): Promise<void> => {
     try {
       await api.post("/auth/logout");
-    } catch (err) {
-      console.error("Logout failed:", err);
+    } catch {
+      // Clear local auth state even if session already expired
     }
     setUser(null);
     setRole(null);

@@ -1,20 +1,61 @@
 import axios from "axios";
 
+const baseURL = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || "http://localhost:5000/api",
+  baseURL,
   headers: { "Content-Type": "application/json" },
   withCredentials: true,
   xsrfCookieName: "XSRF-TOKEN",
   xsrfHeaderName: "X-XSRF-TOKEN",
 });
 
-api.interceptors.request.use((config) => {
-  // Ensure XSRF-TOKEN header is attached cross-origin if present in cookies
-  if (typeof document !== "undefined") {
-    const match = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]*)/);
-    if (match && match[1]) {
+// In-memory CSRF token cache so cross-origin SPAs (Vercel -> Render) always have
+// the signed HMAC token even when document.cookie cannot read third-party cookies.
+let csrfTokenCache = "";
+let csrfInflightPromise = null;
+
+const MUTATING_METHODS = new Set(["post", "put", "patch", "delete"]);
+
+function readCsrfCookie() {
+  if (typeof document === "undefined") return "";
+  const match = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]*)/);
+  return match && match[1] ? decodeURIComponent(match[1]) : "";
+}
+
+export async function ensureCsrfToken(forceRefresh = false) {
+  if (!forceRefresh) {
+    const cookieTok = readCsrfCookie();
+    if (cookieTok) {
+      csrfTokenCache = cookieTok;
+      return cookieTok;
+    }
+    if (csrfTokenCache) return csrfTokenCache;
+  }
+
+  if (!csrfInflightPromise) {
+    csrfInflightPromise = axios
+      .get(`${baseURL}/auth/csrf-token`, { withCredentials: true })
+      .then((res) => {
+        const token = res?.data?.csrfToken || readCsrfCookie() || "";
+        if (token) csrfTokenCache = token;
+        return token;
+      })
+      .catch(() => "")
+      .finally(() => {
+        csrfInflightPromise = null;
+      });
+  }
+  return csrfInflightPromise;
+}
+
+api.interceptors.request.use(async (config) => {
+  const method = (config.method || "get").toLowerCase();
+  if (MUTATING_METHODS.has(method)) {
+    const token = await ensureCsrfToken(false);
+    if (token) {
       config.headers = config.headers || {};
-      config.headers["X-XSRF-TOKEN"] = decodeURIComponent(match[1]);
+      config.headers["X-XSRF-TOKEN"] = token;
     }
   }
   return config;
@@ -24,10 +65,25 @@ let isRedirecting = false;
 
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
-    if (error.response?.status === 401) {
-      const isAuthMe = error.config?.url?.includes("/auth/me");
-      if (!isAuthMe && !error.config?.skipAuthRedirect) {
+  async (error) => {
+    const originalConfig = error.config || {};
+    const status = error.response?.status;
+    const msg = String(error.response?.data?.message || "");
+
+    // Retry once on transient CSRF token mismatch or cold-start missing header
+    if (status === 403 && msg.toLowerCase().includes("csrf") && !originalConfig._csrfRetried) {
+      originalConfig._csrfRetried = true;
+      const freshToken = await ensureCsrfToken(true);
+      if (freshToken) {
+        originalConfig.headers = originalConfig.headers || {};
+        originalConfig.headers["X-XSRF-TOKEN"] = freshToken;
+        return api(originalConfig);
+      }
+    }
+
+    if (status === 401) {
+      const isAuthMe = originalConfig.url?.includes("/auth/me");
+      if (!isAuthMe && !originalConfig.skipAuthRedirect) {
         window.dispatchEvent(new CustomEvent("unauthorized-error"));
 
         const path = window.location.pathname;
@@ -36,21 +92,22 @@ api.interceptors.response.use(
           path.includes("/register") ||
           path.includes("/forgot-password") ||
           path.includes("/reset-password") ||
+          path.includes("/verify-email") ||
           path === "/" ||
           path === "/drivers";
 
-        // Only redirect automatically if on a protected route and not already redirecting
         if (!isAuthOrPublicPage && !isRedirecting) {
           isRedirecting = true;
-          const login =
-            path.startsWith("/driver") ? "/driver/login" :
-            path.startsWith("/admin") ? "/admin/login" :
-            "/user/login";
+          const login = path.startsWith("/driver")
+            ? "/driver/login"
+            : path.startsWith("/admin")
+            ? "/admin/login"
+            : "/user/login";
 
           setTimeout(() => {
             isRedirecting = false;
             window.location.href = login;
-          }, 800);
+          }, 500);
         }
       }
     }
