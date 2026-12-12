@@ -1,30 +1,38 @@
 import { useEffect, useState, useRef } from "react";
 import { MapContainer, TileLayer, Marker, Popup, useMap } from "react-leaflet";
-import "leaflet/dist/leaflet.css";
-import L from "leaflet";
+import L from "../leaflet-setup.js";
 import { useSocket } from "../context/SocketContext";
 
-// Fix leaflet icon issues
-delete (L.Icon.Default.prototype as any)._getIconUrl;
-L.Icon.Default.mergeOptions({
-  iconRetinaUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon-2x.png",
-  iconUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon.png",
-  shadowUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png",
+const customDriverIcon = L.divIcon({
+  className: "live-driver-beacon",
+  html: `
+    <div style="
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: #2563eb;
+      border: 3px solid #ffffff;
+      box-shadow: 0 6px 16px rgba(37,99,235,0.45);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #ffffff;
+    ">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" style="width:16px;height:16px">
+        <path d="M18.92 6.01C18.72 5.42 18.16 5 17.5 5h-11c-.66 0-1.21.42-1.42 1.01L3 12v8c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h12v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-8l-2.08-5.99zM6.5 16c-.83 0-1.5-.67-1.5-1.5S5.67 13 6.5 13s1.5.67 1.5 1.5S7.33 16 6.5 16zm11 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zM5 11l1.5-4.5h11L19 11H5z"/>
+      </svg>
+    </div>
+  `,
+  iconSize: [34, 34],
+  iconAnchor: [17, 17],
+  popupAnchor: [0, -18],
 });
 
-const customDriverIcon = new L.Icon({
-  iconUrl: "https://cdn-icons-png.flaticon.com/512/3204/3204121.png",
-  iconSize: [40, 40],
-  iconAnchor: [20, 20],
-  popupAnchor: [0, -20],
-});
-
-// Component to handle auto-panning the map to the driver's location
 function MapAutoPan({ position }: { position: [number, number] }) {
   const map = useMap();
   useEffect(() => {
     if (position) {
-      map.setView(position, map.getZoom(), { animate: true });
+      map.panTo(position, { animate: true });
     }
   }, [position, map]);
   return null;
@@ -36,19 +44,22 @@ interface LiveLocationMapProps {
   initialLng?: number;
 }
 
-export default function LiveLocationMap({ bookingId, initialLat, initialLng }: LiveLocationMapProps) {
+export default function LiveLocationMap({
+  bookingId,
+  initialLat,
+  initialLng,
+}: LiveLocationMapProps) {
   const { socket, isConnected } = useSocket() || {};
-  const [driverLocation, setDriverLocation] = useState<[number, number]>(
-    initialLat && initialLng ? [initialLat, initialLng] : [20.5937, 78.9629]
-  );
-  const [targetLocation, setTargetLocation] = useState<[number, number]>(
-    initialLat && initialLng ? [initialLat, initialLng] : [20.5937, 78.9629]
-  );
+  const initialCoord: [number, number] =
+    initialLat && initialLng ? [initialLat, initialLng] : [20.5937, 78.9629];
+
+  const [driverLocation, setDriverLocation] = useState<[number, number]>(initialCoord);
+  const [targetLocation, setTargetLocation] = useState<[number, number]>(initialCoord);
   const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
   const [now, setNow] = useState(Date.now());
   const markerRef = useRef<L.Marker | null>(null);
+  const rafRef = useRef<number | null>(null);
 
-  // Periodically check update freshness
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 5000);
     return () => clearInterval(timer);
@@ -59,17 +70,23 @@ export default function LiveLocationMap({ bookingId, initialLat, initialLng }: L
   useEffect(() => {
     if (!socket || !bookingId) return;
 
-    socket.emit("join_booking", bookingId);
+    socket.emit("join_booking", { bookingId });
 
-    const handleLocationUpdate = (data: { lat: number; lng: number; timestamp: string }) => {
-      setTargetLocation([data.lat, data.lng]);
-      setLastUpdate(new Date(data.timestamp));
+    const handleLocationUpdate = (data: {
+      lat: number;
+      lng: number;
+      timestamp?: string | number;
+    }) => {
+      if (typeof data?.lat === "number" && typeof data?.lng === "number") {
+        setTargetLocation([data.lat, data.lng]);
+        setLastUpdate(data.timestamp ? new Date(data.timestamp) : new Date());
+      }
     };
 
     socket.on("location_update", handleLocationUpdate);
 
     return () => {
-      socket.emit("leave_booking", bookingId);
+      socket.emit("leave_booking", { bookingId });
       socket.off("location_update", handleLocationUpdate);
     };
   }, [socket, bookingId]);
@@ -77,35 +94,39 @@ export default function LiveLocationMap({ bookingId, initialLat, initialLng }: L
   useEffect(() => {
     if (!markerRef.current) return;
     const marker = markerRef.current;
-    
-    // Animate to targetLocation over 1000ms
     const startLatLng = marker.getLatLng();
     const targetLatLng = L.latLng(targetLocation[0], targetLocation[1]);
-    
+
     if (startLatLng.equals(targetLatLng)) return;
 
     let start: number | null = null;
-    const duration = 1000; 
+    const duration = 900;
 
     const step = (timestamp: number) => {
       if (!start) start = timestamp;
       const progress = Math.min((timestamp - start) / duration, 1);
-      
       const lat = startLatLng.lat + (targetLatLng.lat - startLatLng.lat) * progress;
       const lng = startLatLng.lng + (targetLatLng.lng - startLatLng.lng) * progress;
-      
+
       marker.setLatLng([lat, lng]);
-      setDriverLocation([lat, lng]); // Update state so MapAutoPan can follow
 
       if (progress < 1) {
-        window.requestAnimationFrame(step);
+        rafRef.current = window.requestAnimationFrame(step);
+      } else {
+        setDriverLocation([targetLatLng.lat, targetLatLng.lng]);
       }
     };
-    window.requestAnimationFrame(step);
+
+    rafRef.current = window.requestAnimationFrame(step);
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+      }
+    };
   }, [targetLocation]);
 
   return (
-    <div className="relative w-full h-full rounded-2xl overflow-hidden border border-gray-100 shadow-sm z-0">
+    <div className="relative w-full h-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 z-0">
       <MapContainer
         center={driverLocation}
         zoom={14}
@@ -118,11 +139,11 @@ export default function LiveLocationMap({ bookingId, initialLat, initialLng }: L
         />
         <Marker position={driverLocation} icon={customDriverIcon} ref={markerRef}>
           <Popup>
-            <div className="text-center font-semibold text-gray-800">
+            <div className="text-center font-semibold text-slate-900 text-xs">
               Driver Location
               {lastUpdate && (
-                <div className="text-xs text-gray-500 mt-1 font-normal">
-                  Updated: {lastUpdate.toLocaleTimeString()}
+                <div className="text-slate-500 mt-1 font-normal">
+                  Updated {lastUpdate.toLocaleTimeString()}
                 </div>
               )}
             </div>
@@ -130,16 +151,23 @@ export default function LiveLocationMap({ bookingId, initialLat, initialLng }: L
         </Marker>
         <MapAutoPan position={driverLocation} />
       </MapContainer>
-      
-      {/* Overlay to show real-time status */}
+
       <div
-        className={`absolute top-4 right-4 z-[400] bg-white/90 backdrop-blur-sm px-3 py-1.5 rounded-full shadow-md flex items-center gap-2 border transition-colors ${
-          isLive ? "border-green-100" : "border-gray-200"
+        className={`absolute top-3 right-3 z-[400] bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm px-3 py-1 rounded-lg shadow-sm flex items-center gap-2 border ${
+          isLive
+            ? "border-emerald-200 dark:border-emerald-800"
+            : "border-slate-200 dark:border-slate-700"
         }`}
       >
-        <div className={`w-2 h-2 rounded-full ${isLive ? "bg-green-500 animate-pulse" : "bg-gray-400"}`}></div>
-        <span className={`text-xs font-bold tracking-wide uppercase ${isLive ? "text-green-700" : "text-gray-500"}`}>
-          {isLive ? "Live" : "Connecting…"}
+        <span
+          className={`w-2 h-2 rounded-full ${isLive ? "bg-emerald-500" : "bg-slate-400"}`}
+        />
+        <span
+          className={`text-[11px] font-bold tracking-wide uppercase ${
+            isLive ? "text-emerald-700 dark:text-emerald-400" : "text-slate-500 dark:text-slate-400"
+          }`}
+        >
+          {isLive ? "Live Telemetry" : isConnected ? "Standby" : "Connecting"}
         </span>
       </div>
     </div>

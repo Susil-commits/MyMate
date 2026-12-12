@@ -92,7 +92,7 @@ export default function AIChatbotWidget() {
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       role: "bot",
-      text: "👋 Hello! I'm **MyMate AI**, your dedicated assistant for the MyMate driver platform.\n\nI can assist you with:\n- **Booking verified drivers** (Hourly, Daily, Outstation, Valet)\n- **Pricing & surge hours**\n- **Driver KYC & safety features**\n- **Platform architecture & design**\n\nHow can I help you today?",
+      text: "Hello — I'm **MyMate Support AI**.\n\nAsk me about:\n- **Hourly & monthly chauffeur bookings**\n- **Dynamic surge windows & pricing**\n- **License KYC inspection & safety OTP / SOS**",
     },
   ]);
   const [history, setHistory] = useState<any[]>([]);
@@ -365,15 +365,15 @@ export default function AIChatbotWidget() {
 
         {/* ── Toggle Floating Action Button ───────────────────────────────── */}
         <button
+          type="button"
           onClick={() => setIsOpen((v) => !v)}
-          aria-label="Toggle MyMate AI Support"
+          aria-label="Toggle MyMate Support AI"
           id="ai-chatbot-toggle"
-          className="relative w-14 h-14 bg-gradient-to-r from-blue-600 to-indigo-600 rounded-full text-white shadow-xl hover:shadow-2xl hover:-translate-y-0.5 transition-all duration-300 flex items-center justify-center focus:outline-none focus:ring-4 focus:ring-blue-500/30"
+          className="relative w-12 h-12 bg-slate-900 dark:bg-blue-600 rounded-full text-white shadow-lg hover:bg-slate-800 dark:hover:bg-blue-500 transition-colors flex items-center justify-center focus:outline-none focus:ring-4 focus:ring-blue-500/30 cursor-pointer"
         >
-          {isOpen ? <HiX className="w-6 h-6" /> : <HiChat className="w-6 h-6" />}
-          {/* Unread badge */}
+          {isOpen ? <HiX className="w-5 h-5" /> : <HiChat className="w-5 h-5" />}
           {!isOpen && unreadCount > 0 && (
-            <span className="absolute -top-1 -right-1 w-5 h-5 bg-red-500 text-white text-xs rounded-full flex items-center justify-center font-bold shadow animate-bounce">
+            <span className="absolute -top-1 -right-1 w-5 h-5 bg-rose-600 text-white text-xs rounded-full flex items-center justify-center font-bold">
               {unreadCount > 9 ? "9+" : unreadCount}
             </span>
           )}

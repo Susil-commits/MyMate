@@ -1,33 +1,12 @@
-import React, { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import { MapContainer, TileLayer, Marker, Popup, Circle, useMap } from "react-leaflet";
-import L from "leaflet";
+import L from "../leaflet-setup.js";
 import { Link } from "react-router-dom";
-import {
-  HiLocationMarker,
-  HiStar,
-  HiCurrencyDollar,
-  HiClock,
-  HiRefresh,
-  HiFilter,
-  HiCheckCircle,
-  HiChevronRight,
-} from "react-icons/hi";
-import { FaCar, FaCrosshairs } from "react-icons/fa";
+import { HiStar, HiRefresh, HiFilter, HiChevronRight } from "react-icons/hi";
+import { FaCrosshairs } from "react-icons/fa";
 import api from "../api/axios";
 import { useSocket } from "../context/SocketContext";
 import { formatINR } from "../utils/constants";
-
-// Fix standard Leaflet default marker icons for Vite
-import markerIcon2x from "leaflet/dist/images/marker-icon-2x.png";
-import markerIcon from "leaflet/dist/images/marker-icon.png";
-import markerShadow from "leaflet/dist/images/marker-shadow.png";
-
-delete (L.Icon.Default.prototype as any)._getIconUrl;
-L.Icon.Default.mergeOptions({
-  iconRetinaUrl: markerIcon2x,
-  iconUrl: markerIcon,
-  shadowUrl: markerShadow,
-});
 
 export interface RadarDriver {
   id: string;
@@ -138,7 +117,6 @@ export default function DriverRadarMap({ onSelectDriver }: DriverRadarMapProps) 
   const [vehicleFilter, setVehicleFilter] = useState<string>("");
   const [drivers, setDrivers] = useState<RadarDriver[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
-  const [source, setSource] = useState<string>("");
   const [selectedDriver, setSelectedDriver] = useState<RadarDriver | null>(null);
 
   // Request browser geolocation dynamically
@@ -177,7 +155,6 @@ export default function DriverRadarMap({ onSelectDriver }: DriverRadarMapProps) 
 
       const { data } = await api.get(`/drivers/radar?${params.toString()}`);
       setDrivers(data.drivers || []);
-      setSource(data.source || "");
     } catch (err) {
       console.error("Failed to load driver radar:", err);
     } finally {
@@ -192,6 +169,8 @@ export default function DriverRadarMap({ onSelectDriver }: DriverRadarMapProps) 
   // Real-time WebSocket location tracking updates
   useEffect(() => {
     if (!socket) return;
+
+    socket.emit("join_radar", {});
 
     const handleLocationUpdate = (payload: any) => {
       if (!payload || !payload.driverId) return;
@@ -213,6 +192,7 @@ export default function DriverRadarMap({ onSelectDriver }: DriverRadarMapProps) 
 
     socket.on("location_update", handleLocationUpdate);
     return () => {
+      socket.emit("leave_radar", {});
       socket.off("location_update", handleLocationUpdate);
     };
   }, [socket]);

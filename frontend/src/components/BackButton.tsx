@@ -21,7 +21,7 @@ export default function BackButton({ to, label = "Back" }: BackButtonProps): Rea
   return (
     <button
       onClick={handleClick}
-      className="inline-flex items-center gap-1.5 text-sm font-medium text-gray-500 hover:text-gray-700 transition-colors mb-4 group cursor-pointer"
+      className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 transition-colors mb-4 group cursor-pointer"
     >
       <HiArrowLeft className="w-4 h-4 group-hover:-translate-x-0.5 transition-transform" />
       {label}

@@ -13,18 +13,10 @@ export interface PasswordFieldProps
 }
 
 const ACCENT_STYLES = {
-  blue: {
-    focusRing: "focus:ring-blue-500/20 focus:border-blue-500",
-  },
-  green: {
-    focusRing: "focus:ring-green-500/20 focus:border-green-500",
-  },
-  purple: {
-    focusRing: "focus:ring-purple-500/20 focus:border-purple-500",
-  },
-  gray: {
-    focusRing: "focus:ring-gray-500/20 focus:border-gray-500",
-  },
+  blue: { focusRing: "focus:ring-blue-500/20 focus:border-blue-500" },
+  green: { focusRing: "focus:ring-emerald-500/20 focus:border-emerald-500" },
+  purple: { focusRing: "focus:ring-slate-500/20 focus:border-slate-500" },
+  gray: { focusRing: "focus:ring-slate-500/20 focus:border-slate-500" },
 };
 
 export const PasswordField = forwardRef<HTMLInputElement, PasswordFieldProps>(
@@ -48,23 +40,28 @@ export const PasswordField = forwardRef<HTMLInputElement, PasswordFieldProps>(
     const inputId = id || (label ? label.toLowerCase().replace(/\s+/g, "-") : undefined);
     const accent = ACCENT_STYLES[accentColor] || ACCENT_STYLES.blue;
 
-    let borderAndRingClass = `border-gray-200 ${accent.focusRing}`;
+    let borderAndRingClass = `border-slate-200 dark:border-slate-700 ${accent.focusRing}`;
     if (error) {
-      borderAndRingClass = "border-red-500 focus:ring-red-500/20 focus:border-red-500 text-red-900";
+      borderAndRingClass =
+        "border-rose-500 focus:ring-rose-500/20 focus:border-rose-500 text-rose-900 dark:text-rose-200";
     } else if (matchSuccess) {
-      borderAndRingClass = "border-emerald-500 focus:ring-emerald-500/20 focus:border-emerald-500";
+      borderAndRingClass =
+        "border-emerald-500 focus:ring-emerald-500/20 focus:border-emerald-500";
     }
 
     return (
       <div className={`w-full ${containerClassName}`}>
         {label && (
-          <label htmlFor={inputId} className="block text-sm font-semibold text-gray-700 mb-1.5">
+          <label
+            htmlFor={inputId}
+            className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1.5"
+          >
             {label}
           </label>
         )}
         <div className="relative flex items-center">
           {leftIcon && (
-            <div className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none flex items-center justify-center">
+            <div className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none flex items-center justify-center">
               {leftIcon}
             </div>
           )}
@@ -74,31 +71,27 @@ export const PasswordField = forwardRef<HTMLInputElement, PasswordFieldProps>(
             id={inputId}
             disabled={disabled}
             type={showPassword ? "text" : "password"}
-            className={`w-full ${leftIcon ? "pl-11" : "pl-4"} pr-11 py-3 bg-gray-50 border ${borderAndRingClass} rounded-xl text-gray-900 placeholder:text-gray-400 focus:ring-2 outline-none transition-all duration-200 text-sm ${className}`}
+            className={`w-full ${leftIcon ? "pl-11" : "pl-4"} pr-11 py-2.5 bg-slate-50 dark:bg-slate-800/70 border ${borderAndRingClass} rounded-xl text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 outline-none transition-colors text-sm ${className}`}
           />
           <button
             type="button"
             tabIndex={-1}
             disabled={disabled}
             onClick={() => setShowPassword((prev) => !prev)}
-            className="absolute right-3.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 focus:outline-none transition-colors p-1 flex items-center justify-center rounded-lg hover:bg-gray-100"
+            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
             aria-label={showPassword ? "Hide password" : "Show password"}
           >
-            {showPassword ? (
-              <HiEyeOff className="w-5 h-5 text-gray-500" />
-            ) : (
-              <HiEye className="w-5 h-5 text-gray-400" />
-            )}
+            {showPassword ? <HiEyeOff className="w-4 h-4" /> : <HiEye className="w-4 h-4" />}
           </button>
         </div>
-        {error && <p className="text-red-500 text-xs mt-1.5 font-medium">{error}</p>}
+        {error && <p className="text-rose-500 text-xs mt-1.5 font-medium">{error}</p>}
         {!error && matchSuccess && (
-          <p className="text-emerald-600 text-xs mt-1.5 font-medium flex items-center gap-1">
-            <span>✓</span> Passwords match
+          <p className="text-emerald-600 dark:text-emerald-400 text-xs mt-1.5 font-medium">
+            Passwords match
           </p>
         )}
         {!error && !matchSuccess && helperText && (
-          <p className="text-gray-400 text-xs mt-1.5">{helperText}</p>
+          <p className="text-slate-500 dark:text-slate-400 text-xs mt-1.5">{helperText}</p>
         )}
       </div>
     );
@@ -106,5 +99,4 @@ export const PasswordField = forwardRef<HTMLInputElement, PasswordFieldProps>(
 );
 
 PasswordField.displayName = "PasswordField";
-
 export default PasswordField;

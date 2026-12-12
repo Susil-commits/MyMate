@@ -5,7 +5,7 @@ import { FaCar, FaLanguage } from "react-icons/fa";
 import FavoriteButton from "./FavoriteButton";
 import MapSelector from "./MapSelector";
 import api from "../api/axios";
-import { hireTypes } from "../utils/constants";
+import { hireTypes, newIdempotencyKey } from "../utils/constants";
 import toast from "react-hot-toast";
 import { useAuth } from "../context/AuthContext";
 
@@ -44,7 +44,9 @@ export default function DriverQuickViewModal({ driverId, onClose }: DriverQuickV
     startDate: "",
     endDate: "",
     pickupLocation: "",
+    pickupCoordinates: null as { lat: number; lng: number } | null,
     dropLocation: "",
+    dropCoordinates: null as { lat: number; lng: number } | null,
     purpose: "",
   });
   const [submitting, setSubmitting] = useState(false);
@@ -87,10 +89,19 @@ export default function DriverQuickViewModal({ driverId, onClose }: DriverQuickV
     e.preventDefault();
     setSubmitting(true);
     try {
-      await api.post("/bookings", { driverId, ...bookingForm });
+      await api.post(
+        "/bookings",
+        {
+          driverId,
+          ...bookingForm,
+          startDate: bookingForm.startDate ? new Date(bookingForm.startDate).toISOString() : "",
+          endDate: bookingForm.endDate ? new Date(bookingForm.endDate).toISOString() : "",
+        },
+        { headers: { "Idempotency-Key": newIdempotencyKey() } }
+      );
       toast.success("Booking request sent!");
       setShowBooking(false);
-      onClose(); // Close modal on success
+      onClose();
       navigate("/bookings");
     } catch (err: any) {
       if (err.response?.status === 409 && err.response?.data?.bookingId) {
@@ -169,8 +180,8 @@ export default function DriverQuickViewModal({ driverId, onClose }: DriverQuickV
           </div>
         ) : (
           <div className="pb-8">
-            <div className="h-40 bg-gradient-to-r from-blue-600 via-blue-500 to-indigo-600 rounded-t-3xl" />
-            <div className="px-6 sm:px-10 -mt-16">
+            <div className="h-32 bg-slate-900 dark:bg-slate-800 rounded-t-3xl border-b border-slate-200 dark:border-slate-800" />
+            <div className="px-6 sm:px-10 -mt-14">
               <div className="flex flex-col sm:flex-row sm:items-end gap-6">
                 <div className="w-32 h-32 rounded-2xl bg-white dark:bg-gray-800 shadow-xl border-4 border-white dark:border-gray-800 flex items-center justify-center text-5xl font-extrabold text-blue-600 dark:text-blue-400 shrink-0">
                   {driver.name.charAt(0)}
@@ -293,18 +304,48 @@ export default function DriverQuickViewModal({ driverId, onClose }: DriverQuickV
                   ))}
                 </select>
               </div>
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-2">Start Date</label>
-                  <input type="date" required value={bookingForm.startDate} onChange={(e) => setBookingForm({ ...bookingForm, startDate: e.target.value })} className="w-full px-4 py-3.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl focus:bg-white dark:focus:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all" />
+                  <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-2">
+                    {bookingForm.hireType === "temporary" ? "Start Date & Time" : "Start Date"}
+                  </label>
+                  <input
+                    type={bookingForm.hireType === "temporary" ? "datetime-local" : "date"}
+                    required
+                    value={bookingForm.startDate}
+                    onChange={(e) => setBookingForm({ ...bookingForm, startDate: e.target.value })}
+                    className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none"
+                  />
                 </div>
                 <div>
-                  <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-2">End Date</label>
-                  <input type="date" min={bookingForm.startDate || undefined} value={bookingForm.endDate} onChange={(e) => setBookingForm({ ...bookingForm, endDate: e.target.value })} className="w-full px-4 py-3.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl focus:bg-white dark:focus:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all" />
+                  <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-2">
+                    {bookingForm.hireType === "temporary" ? "End Date & Time" : "End Date"}
+                  </label>
+                  <input
+                    type={bookingForm.hireType === "temporary" ? "datetime-local" : "date"}
+                    min={bookingForm.startDate || undefined}
+                    value={bookingForm.endDate}
+                    onChange={(e) => setBookingForm({ ...bookingForm, endDate: e.target.value })}
+                    className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none"
+                  />
                 </div>
               </div>
-              <MapSelector label="Pickup Location" value={bookingForm.pickupLocation} onChange={(v: string) => setBookingForm({ ...bookingForm, pickupLocation: v })} />
-              <MapSelector label="Drop Location (optional)" value={bookingForm.dropLocation} onChange={(v: string) => setBookingForm({ ...bookingForm, dropLocation: v })} />
+              <MapSelector
+                label="Pickup Location"
+                value={bookingForm.pickupLocation}
+                onChange={(v: string) => setBookingForm((prev) => ({ ...prev, pickupLocation: v }))}
+                onCoordinatesChange={(coords) =>
+                  setBookingForm((prev) => ({ ...prev, pickupCoordinates: coords }))
+                }
+              />
+              <MapSelector
+                label="Drop Location (optional)"
+                value={bookingForm.dropLocation}
+                onChange={(v: string) => setBookingForm((prev) => ({ ...prev, dropLocation: v }))}
+                onCoordinatesChange={(coords) =>
+                  setBookingForm((prev) => ({ ...prev, dropCoordinates: coords }))
+                }
+              />
               <div>
                 <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-2">Purpose</label>
                 <textarea required value={bookingForm.purpose} onChange={(e) => setBookingForm({ ...bookingForm, purpose: e.target.value })} rows={2} className="w-full px-4 py-3.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl focus:bg-white dark:focus:bg-gray-800 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-gray-500 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none resize-none transition-all" placeholder="e.g. Airport pickup, daily commute..." />

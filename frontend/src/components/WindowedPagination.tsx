@@ -28,18 +28,20 @@ export function WindowedPagination({
   if (pages <= 1) return null;
   const list = getPageList(page, pages);
   const btn =
-    "px-4 py-2 rounded-xl text-sm font-semibold transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer";
+    "px-3.5 py-2 rounded-lg text-sm font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer tabular-nums";
   const accentMap: Record<string, string> = {
-    blue: "bg-blue-600 text-white shadow-sm",
-    purple: "bg-purple-600 text-white shadow-sm",
-    green: "bg-green-600 text-white shadow-sm",
+    blue: "bg-blue-600 text-white",
+    purple: "bg-slate-900 dark:bg-blue-600 text-white",
+    green: "bg-emerald-600 text-white",
   };
   const accentBg = accentMap[accent] || accentMap.blue;
-  const idleBg = "bg-white border border-gray-200 text-gray-600 hover:bg-gray-50";
+  const idleBg =
+    "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800";
 
   return (
-    <div className="mt-6 flex justify-center items-center gap-2">
+    <div className="mt-6 flex justify-center items-center gap-1.5 flex-wrap">
       <button
+        type="button"
         disabled={page <= 1}
         onClick={() => onChange(page - 1)}
         className={`${btn} ${idleBg}`}
@@ -48,11 +50,12 @@ export function WindowedPagination({
       </button>
       {list.map((p, idx) =>
         p === "…" ? (
-          <span key={`ellipsis-${idx}`} className="px-2 text-gray-400">
+          <span key={`ellipsis-${idx}`} className="px-2 text-slate-400">
             …
           </span>
         ) : (
           <button
+            type="button"
             key={p}
             onClick={() => onChange(Number(p))}
             className={`${btn} ${p === page ? accentBg : idleBg}`}
@@ -62,6 +65,7 @@ export function WindowedPagination({
         )
       )}
       <button
+        type="button"
         disabled={page >= pages}
         onClick={() => onChange(page + 1)}
         className={`${btn} ${idleBg}`}
