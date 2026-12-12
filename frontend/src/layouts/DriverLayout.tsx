@@ -1,21 +1,49 @@
 import React, { useState } from "react";
 import { Outlet, Link, useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { useSocket } from "../context/SocketContext";
 import { FaUserTie } from "react-icons/fa";
-import { HiMenu, HiX } from "react-icons/hi";
+import { HiMenu, HiX, HiLightningBolt } from "react-icons/hi";
 import NotificationBell from "../components/NotificationBell";
 import ThemeToggle from "../components/ThemeToggle";
-import PageTransition from "../components/PageTransition";
+import Avatar from "../components/Avatar";
+import api from "../api/axios";
+import toast from "react-hot-toast";
+import { formatINR, resolveAssetUrl } from "../utils/constants";
 
 export default function DriverLayout(): React.ReactElement {
   const { user, logout } = useAuth();
+  const { activeDispatchOffer, clearDispatchOffer, isConnected } = useSocket();
   const navigate = useNavigate();
   const location = useLocation();
-  const [mobileOpen, setMobileOpen] = useState<boolean>(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [respondingOffer, setRespondingOffer] = useState(false);
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     navigate("/");
+  };
+
+  const handleOfferDecision = async (decision: "accepted" | "rejected") => {
+    if (!activeDispatchOffer?.bookingId) return;
+    setRespondingOffer(true);
+    try {
+      await api.put(`/bookings/${activeDispatchOffer.bookingId}/status`, { status: decision });
+      toast.success(
+        decision === "accepted"
+          ? "Booking accepted. Heading to trip details."
+          : "Dispatch offer declined."
+      );
+      const id = activeDispatchOffer.bookingId;
+      clearDispatchOffer();
+      if (decision === "accepted") {
+        navigate(`/bookings/${id}`);
+      }
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || "Could not update dispatch offer");
+    } finally {
+      setRespondingOffer(false);
+    }
   };
 
   const links = [
@@ -32,24 +60,25 @@ export default function DriverLayout(): React.ReactElement {
       : location.pathname === to || location.pathname.startsWith(to + "/");
 
   return (
-    <div className="min-h-screen bg-gray-50/50 dark:bg-gray-950 transition-colors duration-300">
-      <nav className="sticky top-0 z-40 bg-white/80 dark:bg-gray-900/80 backdrop-blur-md border-b border-gray-100 dark:border-gray-800 transition-colors duration-300">
+    <div className="min-h-screen bg-slate-50 dark:bg-[#090d16] text-slate-900 dark:text-slate-100">
+      <nav className="sticky top-0 z-40 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex justify-between h-16 items-center">
-            <div className="flex items-center gap-2">
+          <div className="flex justify-between h-16 items-center gap-4">
+            <div className="flex items-center gap-2.5">
               <button
+                type="button"
                 onClick={() => setMobileOpen(!mobileOpen)}
-                className="md:hidden p-2 rounded-xl hover:text-gray-700 transition-colors cursor-pointer"
+                className="md:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 aria-label="Toggle menu"
               >
-                {mobileOpen ? <HiX className="w-5 h-5 text-gray-600 dark:text-gray-300" /> : <HiMenu className="w-5 h-5 text-gray-600 dark:text-gray-300" />}
+                {mobileOpen ? <HiX className="w-5 h-5" /> : <HiMenu className="w-5 h-5" />}
               </button>
-              <Link to="/driver/dashboard" className="flex items-center gap-2 group">
-                <div className="w-9 h-9 bg-green-600 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform">
+              <Link to="/driver/dashboard" className="flex items-center gap-2.5 shrink-0">
+                <div className="w-8 h-8 bg-emerald-600 rounded-lg flex items-center justify-center">
                   <FaUserTie className="text-white text-sm" />
                 </div>
-                <span className="text-xl font-extrabold dark:text-white">
-                  <span className="text-green-600">My</span>Mate
+                <span className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-white">
+                  MyMate <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">Partner</span>
                 </span>
               </Link>
             </div>
@@ -59,10 +88,10 @@ export default function DriverLayout(): React.ReactElement {
                 <Link
                   key={link.to}
                   to={link.to}
-                  className={`px-4 py-2 rounded-xl text-sm font-medium transition-all duration-200 ${
+                  className={`px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
                     isActive(link.to)
-                      ? "bg-green-50 text-green-600 dark:bg-green-900/30 dark:text-green-400"
-                      : "text-gray-600 hover:text-gray-900 hover:bg-gray-50 dark:text-gray-300 dark:hover:text-white dark:hover:bg-gray-800"
+                      ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                      : "text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800"
                   }`}
                 >
                   {link.label}
@@ -71,17 +100,32 @@ export default function DriverLayout(): React.ReactElement {
             </div>
 
             <div className="flex items-center gap-2">
+              <span
+                title={isConnected ? "Realtime Dispatch Connected" : "Reconnecting..."}
+                className={`hidden sm:inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-medium border ${
+                  isConnected
+                    ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60"
+                    : "bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700"
+                }`}
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${isConnected ? "bg-emerald-500" : "bg-slate-400"}`} />
+                {isConnected ? "Live" : "Offline"}
+              </span>
               <ThemeToggle />
               <NotificationBell />
-              <div className="hidden sm:flex items-center gap-2">
-                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-green-500 to-teal-600 flex items-center justify-center text-white text-xs font-bold">
-                  {user?.name?.charAt(0)}
-                </div>
-                <span className="text-sm font-medium text-gray-700 dark:text-gray-200">{user?.name}</span>
-              </div>
+              <Link
+                to="/driver/profile"
+                className="hidden sm:flex items-center gap-2 pl-2 pr-2.5 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <Avatar src={resolveAssetUrl(user?.avatar)} name={user?.name || "D"} size="sm" />
+                <span className="text-sm font-medium text-slate-700 dark:text-slate-200 max-w-[120px] truncate">
+                  {user?.name || "Driver"}
+                </span>
+              </Link>
               <button
+                type="button"
                 onClick={handleLogout}
-                className="px-4 py-2 text-sm font-medium text-red-500 hover:bg-red-50 rounded-xl transition-all duration-200 cursor-pointer"
+                className="px-3 py-1.5 text-sm font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-lg transition-colors cursor-pointer"
               >
                 Logout
               </button>
@@ -89,16 +133,16 @@ export default function DriverLayout(): React.ReactElement {
           </div>
 
           {mobileOpen && (
-            <div className="md:hidden pb-4 border-t border-gray-100 dark:border-gray-800 pt-3 animate-slide-in-left">
+            <div className="md:hidden py-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1">
               {links.map((link) => (
                 <Link
                   key={link.to}
                   to={link.to}
                   onClick={() => setMobileOpen(false)}
-                  className={`block px-4 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 ${
+                  className={`px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
                     isActive(link.to)
-                      ? "bg-green-50 text-green-600 dark:bg-green-900/30 dark:text-green-400"
-                      : "text-gray-600 hover:text-gray-700 dark:text-gray-300 dark:hover:text-white"
+                      ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                      : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
                   }`}
                 >
                   {link.label}
@@ -109,10 +153,56 @@ export default function DriverLayout(): React.ReactElement {
         </div>
       </nav>
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <PageTransition>
-          <Outlet />
-        </PageTransition>
+      {activeDispatchOffer && (
+        <div className="bg-slate-900 dark:bg-slate-950 border-b border-slate-800 text-white">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-3">
+              <div className="w-9 h-9 rounded-lg bg-emerald-600/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center shrink-0">
+                <HiLightningBolt className="w-5 h-5" />
+              </div>
+              <div className="text-sm">
+                <p className="font-bold text-white">
+                  New {activeDispatchOffer.hireType} dispatch from {activeDispatchOffer.customerName} —{" "}
+                  <span className="text-emerald-400 tabular-nums">{formatINR(activeDispatchOffer.totalAmount)}</span>
+                </p>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  Pickup: {activeDispatchOffer.pickupLocation}
+                  {activeDispatchOffer.dropLocation ? ` → ${activeDispatchOffer.dropLocation}` : ""}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={respondingOffer}
+                onClick={() => handleOfferDecision("accepted")}
+                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Accept
+              </button>
+              <button
+                type="button"
+                disabled={respondingOffer}
+                onClick={() => handleOfferDecision("rejected")}
+                className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600/80 text-xs font-semibold text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Decline
+              </button>
+              <button
+                type="button"
+                onClick={clearDispatchOffer}
+                aria-label="Dismiss dispatch alert"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <HiX className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 page-enter">
+        <Outlet />
       </main>
     </div>
   );
