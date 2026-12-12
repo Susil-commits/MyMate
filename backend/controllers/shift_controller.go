@@ -55,17 +55,14 @@ func CreateShiftRoster(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 
-	// 1. Verify caller has an active corporate organization
+	// 1. Verify caller is administrator of an active corporate organization
 	var org models.Organization
 	err = config.GetCollection("organizations").FindOne(ctx, bson.M{
-		"$or": bson.A{
-			bson.M{"adminUser": userOID},
-			bson.M{"members": userOID},
-		},
-		"isActive": true,
+		"adminUser": userOID,
+		"isActive":  true,
 	}).Decode(&org)
 	if err != nil {
-		c.JSON(http.StatusForbidden, gin.H{"message": "Active corporate organization required to schedule chauffeur shifts"})
+		c.JSON(http.StatusForbidden, gin.H{"message": "Only corporate organization administrators can schedule chauffeur shifts"})
 		return
 	}
 
@@ -127,6 +124,11 @@ func CreateShiftRoster(c *gin.Context) {
 	}
 	totalCost := float64(workingDays) * dailyRate
 
+	if org.MonthlyBudget > 0 && org.CurrentMonthSpend+totalCost > org.MonthlyBudget {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Shift cost exceeds organization's remaining monthly budget"})
+		return
+	}
+
 	costCenter := input.CostCenter
 	if costCenter == "" {
 		costCenter = "General"
@@ -173,7 +175,26 @@ func CreateShiftRoster(c *gin.Context) {
 		return
 	}
 
-	// Notify driver
+	_, _ = config.GetCollection("organizations").UpdateOne(ctx,
+		bson.M{"_id": org.ID},
+		bson.M{"$inc": bson.M{"currentMonthSpend": totalCost}, "$set": bson.M{"updatedAt": now}},
+	)
+
+	notif := models.Notification{
+		ID:        bson.NewObjectID(),
+		User:      driver.ID,
+		UserModel: "Driver",
+		Title:     "Corporate Shift Assigned",
+		Message:   fmt.Sprintf("%s scheduled you for '%s' (%d days, ₹%.2f).", org.Name, shift.Title, workingDays, totalCost),
+		Type:      "booking",
+		Link:      "/driver/bookings",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	_ = models.CreateNotification(ctx, config.DB, notif)
+	socket.EmitNotification(driver.ID.Hex(), notif)
+
+	// Notify driver via cluster broadcast
 	socket.BroadcastCluster(driver.ID.Hex(), "shift_assigned", gin.H{
 		"shiftId":          shift.ID.Hex(),
 		"organizationName": org.Name,
@@ -296,25 +317,52 @@ func CancelShiftRoster(c *gin.Context) {
 
 	var org models.Organization
 	err = config.GetCollection("organizations").FindOne(ctx, bson.M{
-		"$or": bson.A{
-			bson.M{"adminUser": userOID},
-			bson.M{"members": userOID},
-		},
-		"isActive": true,
+		"adminUser": userOID,
+		"isActive":  true,
 	}).Decode(&org)
 	if err != nil {
-		c.JSON(http.StatusForbidden, gin.H{"message": "Corporate organization permissions required"})
+		c.JSON(http.StatusForbidden, gin.H{"message": "Only corporate administrators can cancel fleet shifts"})
 		return
 	}
 
-	result, err := config.GetCollection("shifts").UpdateOne(
+	now := time.Now().UTC()
+	var cancelledShift models.ShiftRoster
+	err = config.GetCollection("shifts").FindOneAndUpdate(
 		ctx,
 		bson.M{"_id": shiftOID, "organizationId": org.ID, "status": bson.M{"$in": bson.A{"confirmed", "active"}}},
-		bson.M{"$set": bson.M{"status": "cancelled", "updatedAt": time.Now().UTC()}},
-	)
-	if err != nil || result.MatchedCount == 0 {
+		bson.M{"$set": bson.M{"status": "cancelled", "updatedAt": now}},
+		options.FindOneAndUpdate().SetReturnDocument(options.Before),
+	).Decode(&cancelledShift)
+	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"message": "Shift not found or already cancelled"})
 		return
+	}
+
+	if cancelledShift.TotalAmount > 0 {
+		_, _ = config.GetCollection("organizations").UpdateOne(ctx,
+			bson.M{"_id": org.ID, "currentMonthSpend": bson.M{"$gte": cancelledShift.TotalAmount}},
+			bson.M{"$inc": bson.M{"currentMonthSpend": -cancelledShift.TotalAmount}, "$set": bson.M{"updatedAt": now}},
+		)
+	}
+
+	if !cancelledShift.DriverID.IsZero() {
+		notif := models.Notification{
+			ID:        bson.NewObjectID(),
+			User:      cancelledShift.DriverID,
+			UserModel: "Driver",
+			Title:     "Shift Cancelled",
+			Message:   fmt.Sprintf("Your shift '%s' with %s was cancelled.", cancelledShift.Title, org.Name),
+			Type:      "booking",
+			Link:      "/driver/bookings",
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		_ = models.CreateNotification(ctx, config.DB, notif)
+		socket.EmitNotification(cancelledShift.DriverID.Hex(), notif)
+		socket.BroadcastCluster(cancelledShift.DriverID.Hex(), "shift_cancelled", gin.H{
+			"shiftId": cancelledShift.ID.Hex(),
+			"title":   cancelledShift.Title,
+		})
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Shift cancelled successfully and driver slot released"})

@@ -17,17 +17,18 @@ import (
 
 	"mymate-backend/config"
 	"mymate-backend/models"
+	"mymate-backend/socket"
 )
 
 type createWalletOrderReq struct {
-	Amount float64 `json:"amount" binding:"required,gt=0"`
+	Amount float64 `json:"amount" binding:"required,min=10,max=100000"`
 }
 
 type verifyWalletPaymentReq struct {
 	RazorpayOrderID   string  `json:"razorpay_order_id" binding:"required"`
 	RazorpayPaymentID string  `json:"razorpay_payment_id" binding:"required"`
 	RazorpaySignature string  `json:"razorpay_signature" binding:"required"`
-	Amount            float64 `json:"amount" binding:"required,gt=0"`
+	Amount            float64 `json:"amount"`
 }
 
 // GET /api/v1/wallet
@@ -115,6 +116,11 @@ func CreateWalletOrder(c *gin.Context) {
 	}
 
 	amountPaise := int64(math.Round(req.Amount * 100))
+	if amountPaise < 1000 {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Minimum wallet recharge amount is ₹10"})
+		return
+	}
+
 	payload := map[string]interface{}{
 		"amount":   amountPaise,
 		"currency": "INR",
@@ -131,35 +137,34 @@ func CreateWalletOrder(c *gin.Context) {
 		ID string `json:"id"`
 	}
 	_ = json.Unmarshal(respBytes, &rzpOrder)
+	if rzpOrder.ID == "" {
+		c.JSON(http.StatusBadGateway, gin.H{"message": "Payment gateway returned an empty order ID"})
+		return
+	}
 
 	// Persist pending top-up payment record to prevent tampering and replay attacks
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	now := time.Now()
-	paymentRecord := models.Payment{
-		ID:                bson.NewObjectID(),
-		User:              userOID,
-		Amount:            req.Amount,
-		Currency:          "inr",
-		RazorpayOrderID:   rzpOrder.ID,
-		Status:            "pending",
-		CreatedAt:         now,
-		UpdatedAt:         now,
-	}
-	// Store ownerModel context in payments collection
-	_, _ = config.GetCollection("payments").InsertOne(ctx, bson.M{
-		"_id":             paymentRecord.ID,
+	paymentID := bson.NewObjectID()
+	_, err = config.GetCollection("payments").InsertOne(ctx, bson.M{
+		"_id":             paymentID,
 		"user":            userOID,
 		"ownerModel":      ownerModel,
 		"amount":          req.Amount,
 		"currency":        "inr",
 		"razorpayOrderId": rzpOrder.ID,
 		"type":            "wallet_topup",
+		"method":          "razorpay",
 		"status":          "pending",
 		"createdAt":       now,
 		"updatedAt":       now,
 	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to initialize recharge record"})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"orderId": rzpOrder.ID,
@@ -241,10 +246,11 @@ func VerifyWalletPayment(c *gin.Context) {
 		return
 	}
 
-	// Use the verified amount stored securely on the server (NOT the client-submitted amount!)
+	// Use the verified amount stored securely on the server (NOT client-submitted amount)
 	creditAmount := verifiedOrder.Amount
 	if creditAmount <= 0 {
-		creditAmount = req.Amount
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid verified recharge amount on order"})
+		return
 	}
 
 	_, err = config.GetCollection(collName).UpdateOne(ctx,
@@ -252,6 +258,11 @@ func VerifyWalletPayment(c *gin.Context) {
 		bson.M{"$inc": bson.M{"walletBalance": creditAmount}},
 	)
 	if err != nil {
+		// Revert pending status so webhook/retry isn't blocked if balance update failed
+		_, _ = config.GetCollection("payments").UpdateOne(ctx,
+			bson.M{"_id": verifiedOrder.ID},
+			bson.M{"$set": bson.M{"status": "pending", "updatedAt": time.Now()}},
+		)
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to update wallet balance"})
 		return
 	}
@@ -267,8 +278,14 @@ func VerifyWalletPayment(c *gin.Context) {
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
-
 	_, _ = config.GetCollection("wallet_transactions").InsertOne(ctx, tx)
+
+	socket.EmitNotification(userOID.Hex(), map[string]interface{}{
+		"title":   "Wallet Recharged",
+		"message": fmt.Sprintf("₹%.2f has been added to your wallet.", creditAmount),
+		"type":    "payment",
+		"link":    "/wallet",
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

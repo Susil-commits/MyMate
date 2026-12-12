@@ -17,6 +17,7 @@ import (
 
 	"mymate-backend/config"
 	"mymate-backend/models"
+	"mymate-backend/socket"
 	"mymate-backend/telemetry"
 	"mymate-backend/utils"
 )
@@ -177,7 +178,14 @@ func RequestDriverPayout(c *gin.Context) {
 	insertRes, err := config.GetCollection("payouts").InsertOne(ctx, payout)
 	if err != nil {
 		telemetry.LogError("Failed to record payout request", err)
-	} else if oid, ok := insertRes.InsertedID.(bson.ObjectID); ok {
+		_, _ = config.DB.Collection("drivers").UpdateOne(ctx,
+			bson.M{"_id": driver.ID},
+			bson.M{"$inc": bson.M{"walletBalance": amount}, "$set": bson.M{"updatedAt": time.Now().UTC()}},
+		)
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to record payout request. Wallet balance has been restored."})
+		return
+	}
+	if oid, ok := insertRes.InsertedID.(bson.ObjectID); ok {
 		payout.ID = oid
 	}
 
@@ -204,14 +212,17 @@ func RequestDriverPayout(c *gin.Context) {
 	_, _ = config.GetCollection("wallet_transactions").InsertOne(ctx, walletTx)
 
 	// 5. Driver In-App Notification
-	_ = models.CreateNotification(ctx, config.DB, models.Notification{
+	notif := models.Notification{
+		ID:        bson.NewObjectID(),
 		User:      driver.ID,
 		UserModel: "Driver",
 		Title:     "Payout Initiated",
 		Message:   fmt.Sprintf("Payout of ₹%.2f has been %s (Ref: %s)", amount, status, refID),
 		Type:      "payment",
-		Link:      "/driver/wallet",
-	})
+		Link:      "/wallet",
+	}
+	_ = models.CreateNotification(ctx, config.DB, notif)
+	socket.EmitNotification(driver.ID.Hex(), notif)
 
 	telemetry.LogInfo("Driver payout request completed",
 		"driverId", driver.ID.Hex(),
@@ -341,29 +352,30 @@ func AdminUpdatePayoutStatus(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 
-	var payout models.PayoutRequest
-	err = config.GetCollection("payouts").FindOne(ctx, bson.M{"_id": payoutOID}).Decode(&payout)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"message": "Payout record not found"})
-		return
-	}
-
-	if payout.Status != "pending" && payout.Status != "processing" {
-		c.JSON(http.StatusBadRequest, gin.H{"message": fmt.Sprintf("Cannot modify payout with status '%s'", payout.Status)})
-		return
-	}
-
 	now := time.Now().UTC()
 	updateFields := bson.M{
 		"status":    newStatus,
 		"updatedAt": now,
 	}
-
 	if newStatus == "processed" {
 		updateFields["processedAt"] = now
 	} else if newStatus == "rejected" {
 		updateFields["failureReason"] = input.FailureReason
-		// If rejected, refund the amount atomically back to driver wallet
+	}
+
+	// Atomically transition payout from pending/processing so concurrent admin updates cannot double-refund
+	var payout models.PayoutRequest
+	err = config.GetCollection("payouts").FindOneAndUpdate(ctx,
+		bson.M{"_id": payoutOID, "status": bson.M{"$in": bson.A{"pending", "processing"}}},
+		bson.M{"$set": updateFields},
+		options.FindOneAndUpdate().SetReturnDocument(options.Before),
+	).Decode(&payout)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Payout not found or already finalized"})
+		return
+	}
+
+	if newStatus == "rejected" {
 		_, _ = config.DB.Collection("drivers").UpdateOne(ctx,
 			bson.M{"_id": payout.DriverID},
 			bson.M{
@@ -372,8 +384,8 @@ func AdminUpdatePayoutStatus(c *gin.Context) {
 			},
 		)
 
-		// Create refund wallet transaction
 		refundTx := models.WalletTransaction{
+			ID:          bson.NewObjectID(),
 			Owner:       payout.DriverID,
 			OwnerModel:  "Driver",
 			Type:        "credit",
@@ -386,11 +398,19 @@ func AdminUpdatePayoutStatus(c *gin.Context) {
 		_, _ = config.GetCollection("wallet_transactions").InsertOne(ctx, refundTx)
 	}
 
-	_, err = config.GetCollection("payouts").UpdateOne(ctx, bson.M{"_id": payoutOID}, bson.M{"$set": updateFields})
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to update payout status"})
-		return
+	notif := models.Notification{
+		ID:        bson.NewObjectID(),
+		User:      payout.DriverID,
+		UserModel: "Driver",
+		Title:     "Payout " + strings.ToUpper(newStatus[:1]) + newStatus[1:],
+		Message:   fmt.Sprintf("Your payout of ₹%.2f (Ref: %s) has been marked %s.", payout.Amount, payout.ReferenceID, newStatus),
+		Type:      "payment",
+		Link:      "/wallet",
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
+	_, _ = config.GetCollection("notifications").InsertOne(ctx, notif)
+	socket.EmitNotification(payout.DriverID.Hex(), notif)
 
 	c.JSON(http.StatusOK, gin.H{
 		"message": fmt.Sprintf("Payout successfully marked as %s", newStatus),

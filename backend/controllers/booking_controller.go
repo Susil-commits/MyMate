@@ -2,6 +2,8 @@ package controllers
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"net/http"
@@ -21,18 +23,49 @@ import (
 )
 
 type CreateBookingInput struct {
-	DriverID         string         `json:"driverId" binding:"required"`
-	HireType         string         `json:"hireType" binding:"required"`
-	StartDate        string         `json:"startDate" binding:"required"`
-	EndDate          string         `json:"endDate"`
-	PickupLocation   string         `json:"pickupLocation" binding:"required"`
-	DropLocation     string         `json:"dropLocation"`
-	Stops            []string       `json:"stops"`
-	Purpose          string         `json:"purpose" binding:"required"`
-	PromoCode        string         `json:"promoCode"`
-	IsRecurring      bool           `json:"isRecurring"`
-	RecurringPattern string         `json:"recurringPattern"`
-	RecurringEndDate string         `json:"recurringEndDate"`
+	DriverID          string         `json:"driverId" binding:"required"`
+	HireType          string         `json:"hireType" binding:"required"`
+	StartDate         string         `json:"startDate" binding:"required"`
+	EndDate           string         `json:"endDate"`
+	PickupLocation    string         `json:"pickupLocation" binding:"required"`
+	PickupCoordinates *models.LatLng `json:"pickupCoordinates"`
+	DropLocation      string         `json:"dropLocation"`
+	DropCoordinates   *models.LatLng `json:"dropCoordinates"`
+	Stops             []string       `json:"stops"`
+	Purpose           string         `json:"purpose" binding:"required"`
+	PromoCode         string         `json:"promoCode"`
+	IsRecurring       bool           `json:"isRecurring"`
+	RecurringPattern  string         `json:"recurringPattern"`
+	RecurringEndDate  string         `json:"recurringEndDate"`
+	OrganizationID    string         `json:"organizationId"`
+	CostCenter        string         `json:"costCenter"`
+}
+
+func generateStartOTP() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		n := binary.BigEndian.Uint32(b[:]) % 9000
+		return fmt.Sprintf("%04d", 1000+n)
+	}
+	return fmt.Sprintf("%04d", 1000+(time.Now().UnixNano()%9000))
+}
+
+func parseBookingTime(raw string) (time.Time, error) {
+	s := strings.TrimSpace(raw)
+	layouts := []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05.000Z",
+		"2006-01-02T15:04:05",
+		"2006-01-02T15:04",
+		"2006-01-02",
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("invalid date format")
 }
 
 func computeAmount(hireType string, start time.Time, end *time.Time, driver *models.Driver) float64 {
@@ -41,13 +74,17 @@ func computeAmount(hireType string, start time.Time, end *time.Time, driver *mod
 		if end != nil && end.After(start) {
 			hours = math.Max(1.0, math.Ceil(end.Sub(start).Hours()))
 		}
-		return hours * driver.HourlyRate
+		return math.Round(hours*driver.HourlyRate*100) / 100
 	}
 	days := 30.0
-	if end != nil && end.After(start) {
-		days = math.Max(1.0, math.Ceil(end.Sub(start).Hours()/24.0))
+	if end != nil {
+		if end.After(start) {
+			days = math.Max(1.0, math.Ceil(end.Sub(start).Hours()/24.0))
+		} else if end.Format("2006-01-02") == start.Format("2006-01-02") {
+			days = 1.0
+		}
 	}
-	return days * driver.DailyRate
+	return math.Round(days*driver.DailyRate*100) / 100
 }
 
 // POST /api/v1/bookings
@@ -63,10 +100,44 @@ func CreateBooking(c *gin.Context) {
 		return
 	}
 
+	input.HireType = strings.ToLower(strings.TrimSpace(input.HireType))
+	if input.HireType != "temporary" && input.HireType != "monthly" && input.HireType != "permanent" {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "hireType must be 'temporary', 'monthly', or 'permanent'"})
+		return
+	}
+	if strings.TrimSpace(input.PickupLocation) == "" || strings.TrimSpace(input.Purpose) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Pickup location and purpose are required"})
+		return
+	}
+
 	driverObjID, err := bson.ObjectIDFromHex(input.DriverID)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid driver ID"})
 		return
+	}
+
+	start, err := parseBookingTime(input.StartDate)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid startDate format. Expected ISO-8601 or YYYY-MM-DD."})
+		return
+	}
+	if start.Before(time.Now().Add(-6 * time.Hour)) {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "startDate cannot be in the past"})
+		return
+	}
+
+	var end *time.Time
+	if strings.TrimSpace(input.EndDate) != "" {
+		t, err := parseBookingTime(input.EndDate)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid endDate format. Expected ISO-8601 or YYYY-MM-DD."})
+			return
+		}
+		if t.Before(start) {
+			c.JSON(http.StatusBadRequest, gin.H{"message": "endDate cannot be earlier than startDate"})
+			return
+		}
+		end = &t
 	}
 
 	userObj, _ := c.Get("user")
@@ -76,46 +147,59 @@ func CreateBooking(c *gin.Context) {
 	defer cancel()
 
 	var driver models.Driver
-	err = config.DB.Collection("drivers").FindOne(ctx, bson.M{"_id": driverObjID}).Decode(&driver)
+	err = config.DB.Collection("drivers").FindOne(ctx, bson.M{"_id": driverObjID, "deletedAt": nil}).Decode(&driver)
 	if err != nil || driver.KycStatus != "approved" || !driver.IsActive {
 		c.JSON(http.StatusNotFound, gin.H{"message": "This driver is not available for booking"})
 		return
 	}
-
-	// Prevent duplicate active booking
-	dupCount, _ := config.DB.Collection("bookings").CountDocuments(ctx, bson.M{
-		"user":   user.ID,
-		"driver": driver.ID,
-		"status": bson.M{"$in": bson.A{"pending", "accepted", "ongoing"}},
-	})
-	if dupCount > 0 {
-		c.JSON(http.StatusConflict, gin.H{"message": "You already have an active booking with this driver"})
+	if input.HireType == "temporary" && driver.HourlyRate <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Selected driver has not configured a valid hourly rate"})
+		return
+	}
+	if input.HireType != "temporary" && driver.DailyRate <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Selected driver has not configured a valid daily rate"})
 		return
 	}
 
-	start, err := time.Parse(time.RFC3339, input.StartDate)
-	if err != nil {
-		start, err = time.Parse("2006-01-02T15:04:05.000Z", input.StartDate)
-		if err != nil {
-			start = time.Now()
-		}
+	// Prevent duplicate active booking and return existing bookingId for seamless UX
+	var existingBooking models.Booking
+	if dupErr := config.DB.Collection("bookings").FindOne(ctx, bson.M{
+		"user":   user.ID,
+		"driver": driver.ID,
+		"status": bson.M{"$in": bson.A{"pending", "accepted", "ongoing"}},
+	}).Decode(&existingBooking); dupErr == nil {
+		c.JSON(http.StatusConflict, gin.H{
+			"message":   "You already have an active booking with this driver",
+			"bookingId": existingBooking.ID.Hex(),
+		})
+		return
 	}
 
-	var end *time.Time
-	if input.EndDate != "" {
-		if t, err := time.Parse(time.RFC3339, input.EndDate); err == nil {
-			end = &t
-		} else if t, err := time.Parse("2006-01-02T15:04:05.000Z", input.EndDate); err == nil {
-			end = &t
-		}
+	// Check conflicting corporate shift rosters for this driver
+	effectiveEnd := start.Add(2 * time.Hour)
+	if end != nil && end.After(start) {
+		effectiveEnd = *end
+	} else if input.HireType != "temporary" {
+		effectiveEnd = start.AddDate(0, 0, 30)
+	}
+	shiftConflictCount, _ := config.DB.Collection("shifts").CountDocuments(ctx, bson.M{
+		"driverId":  driver.ID,
+		"status":    bson.M{"$in": bson.A{"confirmed", "active"}},
+		"startDate": bson.M{"$lte": effectiveEnd},
+		"endDate":   bson.M{"$gte": start},
+	})
+	if shiftConflictCount > 0 {
+		c.JSON(http.StatusConflict, gin.H{"message": "Driver has a confirmed corporate fleet shift during the requested window"})
+		return
 	}
 
 	baseAmount := computeAmount(input.HireType, start, end, &driver)
 	surgeMultiplier := services.CalculateDynamicSurge(start)
-	totalAmount := baseAmount * surgeMultiplier
+	totalAmount := math.Round(baseAmount*surgeMultiplier*100) / 100
 	discountAmount := 0.0
 	appliedPromo := ""
 
+	var appliedPromoID *bson.ObjectID
 	if input.PromoCode != "" {
 		code := strings.ToUpper(strings.TrimSpace(input.PromoCode))
 		var promo models.PromoCode
@@ -123,6 +207,11 @@ func CreateBooking(c *gin.Context) {
 			"code":       code,
 			"isActive":   true,
 			"expiryDate": bson.M{"$gt": time.Now()},
+			"$or": bson.A{
+				bson.M{"usageLimit": nil},
+				bson.M{"usageLimit": bson.M{"$lte": 0}},
+				bson.M{"$expr": bson.M{"$lt": bson.A{"$usedCount", "$usageLimit"}}},
+			},
 		}
 		promoUpdate := bson.M{
 			"$inc": bson.M{"usedCount": 1},
@@ -130,12 +219,57 @@ func CreateBooking(c *gin.Context) {
 		res := config.DB.Collection("promocodes").FindOneAndUpdate(ctx, promoFilter, promoUpdate)
 		if res.Decode(&promo) == nil {
 			calcDiscount := (totalAmount * promo.DiscountPercentage) / 100.0
-			discountAmount = math.Min(calcDiscount, promo.MaxDiscount)
-			totalAmount = math.Max(0.0, totalAmount-discountAmount)
+			if promo.MaxDiscount > 0 {
+				discountAmount = math.Min(calcDiscount, promo.MaxDiscount)
+			} else {
+				discountAmount = calcDiscount
+			}
+			discountAmount = math.Round(discountAmount*100) / 100
+			totalAmount = math.Round(math.Max(0.0, totalAmount-discountAmount)*100) / 100
 			appliedPromo = promo.Code
+			appliedPromoID = &promo.ID
+		} else {
+			c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid, expired, or usage-exhausted promo code"})
+			return
 		}
 	}
 
+	var orgOID *bson.ObjectID
+	if strings.TrimSpace(input.OrganizationID) != "" {
+		parsedOrg, oErr := bson.ObjectIDFromHex(strings.TrimSpace(input.OrganizationID))
+		if oErr != nil {
+			if appliedPromoID != nil {
+				_, _ = config.DB.Collection("promocodes").UpdateOne(ctx, bson.M{"_id": *appliedPromoID}, bson.M{"$inc": bson.M{"usedCount": -1}})
+			}
+			c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid organizationId"})
+			return
+		}
+		var org models.Organization
+		err = config.DB.Collection("organizations").FindOne(ctx, bson.M{
+			"_id": parsedOrg,
+			"$or": bson.A{
+				bson.M{"adminUser": user.ID},
+				bson.M{"members": user.ID},
+			},
+		}).Decode(&org)
+		if err != nil {
+			if appliedPromoID != nil {
+				_, _ = config.DB.Collection("promocodes").UpdateOne(ctx, bson.M{"_id": *appliedPromoID}, bson.M{"$inc": bson.M{"usedCount": -1}})
+			}
+			c.JSON(http.StatusForbidden, gin.H{"message": "You are not a member of that organization"})
+			return
+		}
+		if org.MonthlyBudget > 0 && org.CurrentMonthSpend+totalAmount > org.MonthlyBudget {
+			if appliedPromoID != nil {
+				_, _ = config.DB.Collection("promocodes").UpdateOne(ctx, bson.M{"_id": *appliedPromoID}, bson.M{"$inc": bson.M{"usedCount": -1}})
+			}
+			c.JSON(http.StatusBadRequest, gin.H{"message": "Booking exceeds your organization's remaining monthly budget"})
+			return
+		}
+		orgOID = &parsedOrg
+	}
+
+	now := time.Now()
 	baseBooking := models.Booking{
 		User:               user.ID,
 		Driver:             driver.ID,
@@ -143,27 +277,43 @@ func CreateBooking(c *gin.Context) {
 		Status:             "pending",
 		StartDate:          start,
 		EndDate:            end,
-		PickupLocation:     input.PickupLocation,
-		DropLocation:       input.DropLocation,
+		PickupLocation:     strings.TrimSpace(input.PickupLocation),
+		PickupCoordinates:  input.PickupCoordinates,
+		DropLocation:       strings.TrimSpace(input.DropLocation),
+		DropCoordinates:    input.DropCoordinates,
 		Stops:              input.Stops,
-		Purpose:            input.Purpose,
+		Purpose:            strings.TrimSpace(input.Purpose),
 		BaseAmount:         baseAmount,
 		SurgeMultiplier:    surgeMultiplier,
 		TotalAmount:        totalAmount,
 		PromoCode:          appliedPromo,
 		DiscountAmount:     discountAmount,
+		StartOTP:           generateStartOTP(),
+		OrganizationID:     orgOID,
+		CostCenter:         strings.TrimSpace(input.CostCenter),
 		PaymentStatus:      "pending",
 		CancellationReason: "",
-		CreatedAt:          time.Now(),
-		UpdatedAt:          time.Now(),
+		CreatedAt:          now,
+		UpdatedAt:          now,
 	}
 
 	var createdBookings []models.Booking
 
-	if input.IsRecurring && input.RecurringPattern != "none" && input.RecurringEndDate != "" {
-		rEnd, _ := time.Parse(time.RFC3339, input.RecurringEndDate)
-		if rEnd.IsZero() {
-			rEnd, _ = time.Parse("2006-01-02", input.RecurringEndDate)
+	if input.IsRecurring && input.RecurringPattern != "" && input.RecurringPattern != "none" && input.RecurringEndDate != "" {
+		rEnd, rErr := parseBookingTime(input.RecurringEndDate)
+		if rErr != nil {
+			if appliedPromoID != nil {
+				_, _ = config.DB.Collection("promocodes").UpdateOne(ctx, bson.M{"_id": *appliedPromoID}, bson.M{"$inc": bson.M{"usedCount": -1}})
+			}
+			c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid recurringEndDate format"})
+			return
+		}
+		if rEnd.Before(start) {
+			if appliedPromoID != nil {
+				_, _ = config.DB.Collection("promocodes").UpdateOne(ctx, bson.M{"_id": *appliedPromoID}, bson.M{"$inc": bson.M{"usedCount": -1}})
+			}
+			c.JSON(http.StatusBadRequest, gin.H{"message": "recurringEndDate must be on or after startDate"})
+			return
 		}
 		groupID := fmt.Sprintf("REC-%d", time.Now().UnixMilli())
 		currentStart := start
@@ -178,6 +328,7 @@ func CreateBooking(c *gin.Context) {
 			b.ID = bson.NewObjectID()
 			b.StartDate = currentStart
 			b.EndDate = currentEnd
+			b.StartOTP = generateStartOTP()
 			b.IsRecurring = true
 			b.RecurringPattern = input.RecurringPattern
 			b.RecurringEndDate = &rEnd
@@ -202,36 +353,61 @@ func CreateBooking(c *gin.Context) {
 			}
 		}
 
+		if len(createdBookings) == 0 {
+			if appliedPromoID != nil {
+				_, _ = config.DB.Collection("promocodes").UpdateOne(ctx, bson.M{"_id": *appliedPromoID}, bson.M{"$inc": bson.M{"usedCount": -1}})
+			}
+			c.JSON(http.StatusBadRequest, gin.H{"message": "No bookings could be generated for the selected recurring schedule"})
+			return
+		}
+
 		var docs []interface{}
 		for _, b := range createdBookings {
 			docs = append(docs, b)
 		}
-		if len(docs) > 0 {
-			_, _ = config.DB.Collection("bookings").InsertMany(ctx, docs)
+		if _, err := config.DB.Collection("bookings").InsertMany(ctx, docs); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to create recurring bookings"})
+			return
 		}
 	} else {
 		baseBooking.ID = bson.NewObjectID()
-		_, _ = config.DB.Collection("bookings").InsertOne(ctx, baseBooking)
+		if _, err := config.DB.Collection("bookings").InsertOne(ctx, baseBooking); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to create booking"})
+			return
+		}
 		createdBookings = []models.Booking{baseBooking}
 	}
+
+	if orgOID != nil {
+		addedSpend := totalAmount * float64(len(createdBookings))
+		_, _ = config.DB.Collection("organizations").UpdateOne(ctx,
+			bson.M{"_id": *orgOID},
+			bson.M{"$inc": bson.M{"currentMonthSpend": addedSpend}, "$set": bson.M{"updatedAt": now}},
+		)
+	}
+
+	// Track offer count for real acceptance-rate calculation
+	_, _ = config.DB.Collection("drivers").UpdateOne(ctx,
+		bson.M{"_id": driver.ID},
+		bson.M{"$inc": bson.M{"totalOffers": len(createdBookings)}},
+	)
 
 	primary := createdBookings[0]
 
 	// Send Notifications & Kafka Events
-	_ = models.CreateNotification(ctx, config.DB, models.Notification{
+	notif := models.Notification{
+		ID:        bson.NewObjectID(),
 		User:      driver.ID,
 		UserModel: "Driver",
 		Title:     "New Booking Request",
 		Message:   fmt.Sprintf("New %s booking request from %s.", input.HireType, user.Name),
 		Type:      "booking",
 		Link:      "/bookings/" + primary.ID.Hex(),
-	})
-
-	socket.EmitNotification(driver.ID.Hex(), gin.H{
-		"title": "New Booking Request",
-		"body":  fmt.Sprintf("New booking from %s", user.Name),
-		"link":  "/bookings/" + primary.ID.Hex(),
-	})
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	_ = models.CreateNotification(ctx, config.DB, notif)
+	socket.EmitNotification(driver.ID.Hex(), notif)
 
 	socket.BroadcastCluster(driver.ID.Hex(), "new_dispatch_offer", gin.H{
 		"bookingId":      primary.ID.Hex(),
@@ -394,6 +570,7 @@ func GetDriverBookings(c *gin.Context) {
 						}
 					}
 					for i := range bookings {
+						bookings[i].StartOTP = "" // Hide start OTP from driver list responses
 						if summary, ok := userMap[bookings[i].User]; ok {
 							bookings[i].UserObj = summary
 						}
@@ -464,7 +641,11 @@ func GetDriverStats(c *gin.Context) {
 			totalBookings = stats[0].TotalBookings
 			completedBookings = stats[0].CompletedBookings
 			pendingBookings = stats[0].PendingBookings
-			earnings = stats[0].Earnings
+			splitFraction := config.AppConfig.DriverWalletSplitPct
+			if splitFraction <= 0 || splitFraction > 1 {
+				splitFraction = 0.90
+			}
+			earnings = math.Round(stats[0].Earnings*splitFraction*100) / 100
 		}
 	}
 
@@ -504,6 +685,10 @@ func GetBookingByID(c *gin.Context) {
 	if !isOwner {
 		c.JSON(http.StatusForbidden, gin.H{"message": "Not authorized to view this booking"})
 		return
+	}
+
+	if role == "driver" {
+		booking.StartOTP = ""
 	}
 
 	// Populate User and Driver
@@ -548,13 +733,14 @@ func UpdateBookingStatus(c *gin.Context) {
 	var body struct {
 		Status             string `json:"status" binding:"required"`
 		CancellationReason string `json:"cancellationReason"`
+		OTP                string `json:"otp"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "Status is required"})
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 
 	var booking models.Booking
@@ -577,7 +763,7 @@ func UpdateBookingStatus(c *gin.Context) {
 	}
 
 	// State machine validation based on user role and current status
-	newStatus := body.Status
+	newStatus := strings.ToLower(strings.TrimSpace(body.Status))
 	currentStatus := booking.Status
 
 	validTransition := false
@@ -606,20 +792,39 @@ func UpdateBookingStatus(c *gin.Context) {
 		return
 	}
 
+	// Require Start OTP verification when driver starts the trip
+	if role == "driver" && currentStatus == "accepted" && newStatus == "ongoing" && booking.StartOTP != "" {
+		if strings.TrimSpace(body.OTP) != booking.StartOTP {
+			c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid or missing 4-digit Start OTP from passenger"})
+			return
+		}
+	}
+
+	now := time.Now()
 	booking.Status = newStatus
 	if body.CancellationReason != "" {
 		booking.CancellationReason = body.CancellationReason
 	}
-	booking.UpdatedAt = time.Now()
+	booking.UpdatedAt = now
+
+	setFields := bson.M{
+		"status":             booking.Status,
+		"cancellationReason": booking.CancellationReason,
+		"updatedAt":          now,
+	}
+
+	// Refund paid bookings cancelled prior to completion into customer wallet
+	refundedWallet := false
+	if (newStatus == "cancelled" || newStatus == "rejected") && booking.PaymentStatus == "paid" && currentStatus != "completed" && currentStatus != "ongoing" {
+		setFields["paymentStatus"] = "refunded"
+		booking.PaymentStatus = "refunded"
+		refundedWallet = true
+	}
 
 	// Atomic Compare-And-Swap (CAS) update to eliminate TOCTOU state race conditions
 	res, err := config.DB.Collection("bookings").UpdateOne(ctx,
 		bson.M{"_id": booking.ID, "status": currentStatus},
-		bson.M{"$set": bson.M{
-			"status":             booking.Status,
-			"cancellationReason": booking.CancellationReason,
-			"updatedAt":          booking.UpdatedAt,
-		}},
+		bson.M{"$set": setFields},
 	)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to update booking status"})
@@ -630,7 +835,83 @@ func UpdateBookingStatus(c *gin.Context) {
 		return
 	}
 
-	// Real-time Socket & Kafka broadcast
+	// Side effects after CAS transition
+	if refundedWallet && booking.TotalAmount > 0 {
+		_, _ = config.DB.Collection("users").UpdateOne(ctx,
+			bson.M{"_id": booking.User},
+			bson.M{"$inc": bson.M{"walletBalance": booking.TotalAmount}, "$set": bson.M{"updatedAt": now}},
+		)
+		_, _ = config.DB.Collection("wallet_transactions").InsertOne(ctx, models.WalletTransaction{
+			ID:          bson.NewObjectID(),
+			Owner:       booking.User,
+			OwnerModel:  "User",
+			Type:        "credit",
+			Amount:      booking.TotalAmount,
+			Description: fmt.Sprintf("Automatic wallet refund for %s booking %s", newStatus, booking.ID.Hex()),
+			Booking:     &booking.ID,
+			Status:      "completed",
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		})
+	}
+
+	if booking.OrganizationID != nil && (newStatus == "cancelled" || newStatus == "rejected") && booking.TotalAmount > 0 {
+		_, _ = config.DB.Collection("organizations").UpdateOne(ctx,
+			bson.M{"_id": *booking.OrganizationID, "currentMonthSpend": bson.M{"$gte": booking.TotalAmount}},
+			bson.M{"$inc": bson.M{"currentMonthSpend": -booking.TotalAmount}, "$set": bson.M{"updatedAt": now}},
+		)
+	}
+
+	if currentStatus == "pending" && newStatus == "accepted" {
+		_, _ = config.DB.Collection("drivers").UpdateOne(ctx,
+			bson.M{"_id": booking.Driver},
+			bson.M{"$inc": bson.M{"acceptedOffers": 1}, "$set": bson.M{"updatedAt": now}},
+		)
+	}
+
+	if newStatus == "completed" {
+		_, _ = config.DB.Collection("drivers").UpdateOne(ctx,
+			bson.M{"_id": booking.Driver},
+			bson.M{"$set": bson.M{"lastTripCompletedAt": now, "updatedAt": now}},
+		)
+		if booking.PaymentStatus == "paid" && !booking.DriverCredited {
+			if SettleDriverEscrow(ctx, &booking) {
+				booking.DriverCredited = true
+			}
+		}
+	}
+
+	// Notify the counterparty
+	recipientID := booking.User
+	recipientModel := "User"
+	if role == "user" {
+		recipientID = booking.Driver
+		recipientModel = "Driver"
+	}
+	if !recipientID.IsZero() {
+		statusMsg := fmt.Sprintf("Booking %s is now %s.", booking.ID.Hex()[:8], newStatus)
+		if refundedWallet {
+			statusMsg += fmt.Sprintf(" ₹%.2f refunded to wallet.", booking.TotalAmount)
+		}
+		notif := models.Notification{
+			ID:        bson.NewObjectID(),
+			User:      recipientID,
+			UserModel: recipientModel,
+			Title:     "Booking " + strings.ToUpper(newStatus[:1]) + newStatus[1:],
+			Message:   statusMsg,
+			Type:      "booking",
+			Link:      "/bookings/" + booking.ID.Hex(),
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		_ = models.CreateNotification(ctx, config.DB, notif)
+		socket.EmitNotification(recipientID.Hex(), notif)
+	}
+
+	// Real-time Socket & Kafka broadcast (strip OTP if returned to driver)
+	if role == "driver" {
+		booking.StartOTP = ""
+	}
 	socket.EmitBookingUpdate(booking.ID.Hex(), booking)
 	config.PublishKafkaEvent(config.TopicBookingStatusChanged, booking.ID.Hex(), gin.H{
 		"bookingId": booking.ID.Hex(),

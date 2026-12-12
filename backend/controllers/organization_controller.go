@@ -226,32 +226,59 @@ func GetCorporateMonthlyTaxInvoice(c *gin.Context) {
 		return
 	}
 
-	monthStr := c.DefaultQuery("month", time.Now().Format("2006-01"))
-	startTime, _ := time.Parse("2006-01", monthStr)
-	endTime := startTime.AddDate(0, 1, 0)
-
-	bookingFilter := bson.M{
-		"user":          bson.M{"$in": org.Members},
-		"paymentStatus": "paid",
-		"createdAt": bson.M{
-			"$gte": startTime,
-			"$lt":  endTime,
-		},
-	}
-
-	cursor, err := config.GetCollection("bookings").Find(ctx, bookingFilter, options.Find().SetSort(bson.M{"createdAt": -1}))
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to aggregate monthly rides"})
+	monthStr := strings.TrimSpace(c.DefaultQuery("month", time.Now().Format("2006-01")))
+	startTime, pErr := time.Parse("2006-01", monthStr)
+	if pErr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid month format. Expected YYYY-MM."})
 		return
 	}
-	defer cursor.Close(ctx)
+	endTime := startTime.AddDate(0, 1, 0)
+
+	memberSet := append([]bson.ObjectID{}, org.Members...)
+	if !org.AdminUser.IsZero() {
+		memberSet = append(memberSet, org.AdminUser)
+	}
 
 	var bookings []models.Booking
-	_ = cursor.All(ctx, &bookings)
+	if len(memberSet) > 0 {
+		bookingFilter := bson.M{
+			"user":          bson.M{"$in": memberSet},
+			"paymentStatus": "paid",
+			"createdAt": bson.M{
+				"$gte": startTime,
+				"$lt":  endTime,
+			},
+		}
+
+		cursor, bErr := config.GetCollection("bookings").Find(ctx, bookingFilter, options.Find().SetSort(bson.M{"createdAt": -1}))
+		if bErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to aggregate monthly rides"})
+			return
+		}
+		_ = cursor.All(ctx, &bookings)
+		cursor.Close(ctx)
+	}
 
 	totalFares := 0.0
 	for _, b := range bookings {
 		totalFares += b.TotalAmount
+	}
+
+	// Also include active/confirmed/completed corporate fleet ShiftRoster spend for the month
+	var shifts []models.ShiftRoster
+	if sCur, sErr := config.GetCollection("shifts").Find(ctx, bson.M{
+		"organizationId": org.ID,
+		"status":         bson.M{"$in": bson.A{"confirmed", "active", "completed"}},
+		"createdAt": bson.M{
+			"$gte": startTime,
+			"$lt":  endTime,
+		},
+	}); sErr == nil {
+		_ = sCur.All(ctx, &shifts)
+		sCur.Close(ctx)
+		for _, sh := range shifts {
+			totalFares += sh.TotalAmount
+		}
 	}
 
 	// GST Breakdown (18% Integrated GST on driver tech intermediary services)

@@ -19,6 +19,7 @@ import (
 
 	"mymate-backend/config"
 	"mymate-backend/models"
+	"mymate-backend/socket"
 	"mymate-backend/utils"
 )
 
@@ -291,9 +292,81 @@ func VerifyPayment(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "Payment verified successfully"})
 }
 
-// ReconcilePayment: credits driver wallet, creates notification, email, Kafka event
+// SettleDriverEscrow atomically releases escrowed trip earnings to the driver's wallet
+// once a paid booking reaches "completed" status.
+func SettleDriverEscrow(ctx context.Context, booking *models.Booking) bool {
+	if booking == nil || booking.Driver.IsZero() || booking.TotalAmount <= 0 {
+		return false
+	}
+	now := time.Now()
+	res, err := config.GetCollection("bookings").UpdateOne(ctx,
+		bson.M{
+			"_id":            booking.ID,
+			"status":         "completed",
+			"paymentStatus":  "paid",
+			"driverCredited": bson.M{"$ne": true},
+		},
+		bson.M{"$set": bson.M{"driverCredited": true, "updatedAt": now}},
+	)
+	if err != nil || res.ModifiedCount == 0 {
+		return false
+	}
+
+	splitFraction := config.AppConfig.DriverWalletSplitPct
+	if splitFraction <= 0 || splitFraction > 1 {
+		splitFraction = 0.90
+	}
+	platformFeePct := int(math.Round((1 - splitFraction) * 100))
+	driverAmount := math.Round(booking.TotalAmount*splitFraction*100) / 100
+
+	_, _ = config.GetCollection("drivers").UpdateOne(ctx,
+		bson.M{"_id": booking.Driver},
+		bson.M{"$inc": bson.M{"walletBalance": driverAmount}, "$set": bson.M{"updatedAt": now}},
+	)
+
+	walletTx := models.WalletTransaction{
+		ID:          bson.NewObjectID(),
+		Owner:       booking.Driver,
+		OwnerModel:  "Driver",
+		Type:        "credit",
+		Amount:      driverAmount,
+		Description: fmt.Sprintf("Trip earnings settled for booking %s (after %d%% platform fee)", booking.ID.Hex(), platformFeePct),
+		Booking:     &booking.ID,
+		Status:      "completed",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	_, _ = config.GetCollection("wallet_transactions").InsertOne(ctx, walletTx)
+
+	notif := models.Notification{
+		ID:        bson.NewObjectID(),
+		User:      booking.Driver,
+		UserModel: "Driver",
+		Title:     "Earnings Settled",
+		Message:   fmt.Sprintf("Trip completed! ₹%.2f (after %d%% platform fee) has been credited to your wallet.", driverAmount, platformFeePct),
+		Type:      "payment",
+		Link:      fmt.Sprintf("/bookings/%s", booking.ID.Hex()),
+		Read:      false,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	_, _ = config.GetCollection("notifications").InsertOne(ctx, notif)
+	socket.EmitNotification(booking.Driver.Hex(), notif)
+
+	_ = config.PublishKafkaMessage(config.TopicPaymentCompleted, booking.ID.Hex(), map[string]interface{}{
+		"bookingId":    booking.ID.Hex(),
+		"driverId":     booking.Driver.Hex(),
+		"userId":       booking.User.Hex(),
+		"totalAmount":  booking.TotalAmount,
+		"driverAmount": driverAmount,
+		"event":        "escrow_settled",
+	})
+	return true
+}
+
+// ReconcilePayment marks booking as paid, settles driver escrow if already completed, and notifies parties
 func ReconcilePayment(payment *models.Payment, paymentMethod string) {
-	if payment == nil {
+	if payment == nil || payment.Booking.IsZero() {
 		return
 	}
 
@@ -306,62 +379,38 @@ func ReconcilePayment(payment *models.Payment, paymentMethod string) {
 		return
 	}
 
+	now := time.Now()
 	// 1. Atomically update booking paymentStatus = paid ONLY if currently pending/unpaid
 	res, updateErr := config.GetCollection("bookings").UpdateOne(ctx,
 		bson.M{"_id": booking.ID, "paymentStatus": bson.M{"$ne": "paid"}},
-		bson.M{"$set": bson.M{"paymentStatus": "paid", "updatedAt": time.Now()}},
+		bson.M{"$set": bson.M{"paymentStatus": "paid", "updatedAt": now}},
 	)
 	if updateErr != nil || res.ModifiedCount == 0 {
-		// Already reconciled concurrently by client verification or webhook
 		return
 	}
+	booking.PaymentStatus = "paid"
 
-	// 2. Driver Wallet credit
-	splitFraction := config.AppConfig.DriverWalletSplitPct
-	platformFeePct := int(math.Round((1 - splitFraction) * 100))
-	driverAmount := math.Round(booking.TotalAmount*splitFraction*100) / 100
-
-	_, _ = config.GetCollection("drivers").UpdateOne(ctx,
-		bson.M{"_id": booking.Driver},
-		bson.M{"$inc": bson.M{"walletBalance": driverAmount}},
-	)
-
-	description := fmt.Sprintf("Earnings for booking %s (after %d%% platform fee)", booking.ID.Hex(), platformFeePct)
-	if paymentMethod == "razorpay_webhook" {
-		description = fmt.Sprintf("Earnings for booking %s (via webhook reconciliation)", booking.ID.Hex())
+	// 2. Escrow release if trip already completed, otherwise notify driver that payment is escrowed
+	if booking.Status == "completed" {
+		SettleDriverEscrow(ctx, &booking)
+	} else {
+		notif := models.Notification{
+			ID:        bson.NewObjectID(),
+			User:      booking.Driver,
+			UserModel: "Driver",
+			Title:     "Payment Escrowed",
+			Message:   fmt.Sprintf("Payment of ₹%.2f confirmed for booking. Earnings release to your wallet upon trip completion.", booking.TotalAmount),
+			Type:      "payment",
+			Link:      fmt.Sprintf("/bookings/%s", booking.ID.Hex()),
+			Read:      false,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		_, _ = config.GetCollection("notifications").InsertOne(ctx, notif)
+		socket.EmitNotification(booking.Driver.Hex(), notif)
 	}
 
-	now := time.Now()
-	walletTx := models.WalletTransaction{
-		ID:          bson.NewObjectID(),
-		Owner:       booking.Driver,
-		OwnerModel:  "Driver",
-		Type:        "credit",
-		Amount:      driverAmount,
-		Description: description,
-		Booking:     &booking.ID,
-		Status:      "completed",
-		CreatedAt:   now,
-		UpdatedAt:   now,
-	}
-	_, _ = config.GetCollection("wallet_transactions").InsertOne(ctx, walletTx)
-
-	// 3. Notification
-	notif := models.Notification{
-		ID:        bson.NewObjectID(),
-		User:      booking.Driver,
-		UserModel: "Driver",
-		Title:     "Payment Received",
-		Message:   fmt.Sprintf("Payment of ₹%.2f received for a booking. ₹%.2f added to your wallet.", booking.TotalAmount, driverAmount),
-		Type:      "payment",
-		Link:      fmt.Sprintf("/bookings/%s", booking.ID.Hex()),
-		Read:      false,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-	_, _ = config.GetCollection("notifications").InsertOne(ctx, notif)
-
-	// 4. Send email status update
+	// 3. Send email status update
 	var driver models.Driver
 	var user models.User
 	_ = config.GetCollection("drivers").FindOne(ctx, bson.M{"_id": booking.Driver}).Decode(&driver)
@@ -370,14 +419,13 @@ func ReconcilePayment(payment *models.Payment, paymentMethod string) {
 		_ = config.SendBookingStatusEmail(user.Email, user.Name, driver.Name, booking.Status, booking.ID.Hex())
 	}
 
-	// 5. Kafka event
+	// 4. Kafka event
 	payload := map[string]interface{}{
 		"paymentId":     payment.ID.Hex(),
 		"bookingId":     booking.ID.Hex(),
 		"driverId":      booking.Driver.Hex(),
 		"userId":        booking.User.Hex(),
 		"totalAmount":   booking.TotalAmount,
-		"driverAmount":  driverAmount,
 		"paymentMethod": paymentMethod,
 	}
 	_ = config.PublishKafkaMessage(config.TopicPaymentCompleted, payment.ID.Hex(), payload)
@@ -455,22 +503,83 @@ func RefundPayment(c *gin.Context) {
 
 	var payment models.Payment
 	err = config.GetCollection("payments").FindOne(ctx, bson.M{"booking": booking.ID, "status": "completed"}).Decode(&payment)
-	if err != nil || payment.RazorpayPaymentID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "No completed payment found to refund"})
-		return
-	}
-
-	amountPaise := int64(math.Round(payment.Amount * 100))
-	endpoint := fmt.Sprintf("/payments/%s/refund", payment.RazorpayPaymentID)
-	respBytes, statusCode, err := callRazorpayAPI("POST", endpoint, map[string]interface{}{"amount": amountPaise})
-	if err != nil || statusCode >= 400 {
-		c.JSON(http.StatusBadGateway, gin.H{"message": "Refund failed", "error": string(respBytes)})
-		return
-	}
-
 	now := time.Now()
-	_, _ = config.GetCollection("payments").UpdateOne(ctx, bson.M{"_id": payment.ID}, bson.M{"$set": bson.M{"status": "refunded", "updatedAt": now}})
-	_, _ = config.GetCollection("bookings").UpdateOne(ctx, bson.M{"_id": booking.ID}, bson.M{"$set": bson.M{"paymentStatus": "refunded", "updatedAt": now}})
+
+	if err == nil && payment.Method != "wallet" && payment.RazorpayPaymentID != "" {
+		amountPaise := int64(math.Round(payment.Amount * 100))
+		endpoint := fmt.Sprintf("/payments/%s/refund", payment.RazorpayPaymentID)
+		respBytes, statusCode, rzpErr := callRazorpayAPI("POST", endpoint, map[string]interface{}{"amount": amountPaise})
+		if rzpErr != nil || statusCode >= 400 {
+			c.JSON(http.StatusBadGateway, gin.H{"message": "Refund failed", "error": string(respBytes)})
+			return
+		}
+		_, _ = config.GetCollection("payments").UpdateOne(ctx, bson.M{"_id": payment.ID}, bson.M{"$set": bson.M{"status": "refunded", "updatedAt": now}})
+	} else {
+		// Wallet payment or fallback refund directly to user wallet
+		_, _ = config.GetCollection("users").UpdateOne(ctx,
+			bson.M{"_id": booking.User},
+			bson.M{"$inc": bson.M{"walletBalance": booking.TotalAmount}, "$set": bson.M{"updatedAt": now}},
+		)
+		_, _ = config.GetCollection("wallet_transactions").InsertOne(ctx, models.WalletTransaction{
+			ID:          bson.NewObjectID(),
+			Owner:       booking.User,
+			OwnerModel:  "User",
+			Type:        "credit",
+			Amount:      booking.TotalAmount,
+			Description: fmt.Sprintf("Refund for booking %s", booking.ID.Hex()),
+			Booking:     &booking.ID,
+			Status:      "completed",
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		})
+		if err == nil {
+			_, _ = config.GetCollection("payments").UpdateOne(ctx, bson.M{"_id": payment.ID}, bson.M{"$set": bson.M{"status": "refunded", "updatedAt": now}})
+		}
+	}
+
+	// Reverse driver credit if escrow had already settled
+	if booking.DriverCredited {
+		splitFraction := config.AppConfig.DriverWalletSplitPct
+		if splitFraction <= 0 || splitFraction > 1 {
+			splitFraction = 0.90
+		}
+		driverAmount := math.Round(booking.TotalAmount*splitFraction*100) / 100
+		_, _ = config.GetCollection("drivers").UpdateOne(ctx,
+			bson.M{"_id": booking.Driver},
+			bson.M{"$inc": bson.M{"walletBalance": -driverAmount}, "$set": bson.M{"updatedAt": now}},
+		)
+		_, _ = config.GetCollection("wallet_transactions").InsertOne(ctx, models.WalletTransaction{
+			ID:          bson.NewObjectID(),
+			Owner:       booking.Driver,
+			OwnerModel:  "Driver",
+			Type:        "debit",
+			Amount:      driverAmount,
+			Description: fmt.Sprintf("Earnings reversal for refunded booking %s", booking.ID.Hex()),
+			Booking:     &booking.ID,
+			Status:      "completed",
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		})
+	}
+
+	_, _ = config.GetCollection("bookings").UpdateOne(ctx,
+		bson.M{"_id": booking.ID},
+		bson.M{"$set": bson.M{"paymentStatus": "refunded", "driverCredited": false, "updatedAt": now}},
+	)
+
+	notif := models.Notification{
+		ID:        bson.NewObjectID(),
+		User:      booking.User,
+		UserModel: "User",
+		Title:     "Booking Refunded",
+		Message:   fmt.Sprintf("Your refund of ₹%.2f for booking %s has been processed.", booking.TotalAmount, booking.ID.Hex()),
+		Type:      "payment",
+		Link:      fmt.Sprintf("/bookings/%s", booking.ID.Hex()),
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	_, _ = config.GetCollection("notifications").InsertOne(ctx, notif)
+	socket.EmitNotification(booking.User.Hex(), notif)
 
 	c.JSON(http.StatusOK, gin.H{"message": "Refund processed successfully"})
 }
@@ -557,6 +666,24 @@ func PayWithWallet(c *gin.Context) {
 		return
 	}
 
+	// Record Payment document for consistent audit trail and refund handling
+	paymentRec := models.Payment{
+		ID:         bson.NewObjectID(),
+		Booking:    booking.ID,
+		User:       userOID,
+		Driver:     booking.Driver,
+		OwnerModel: "User",
+		Type:       "booking",
+		Method:     "wallet",
+		Amount:     booking.TotalAmount,
+		Currency:   "inr",
+		Status:     "completed",
+		PaidAt:     &now,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	_, _ = config.GetCollection("payments").InsertOne(ctx, paymentRec)
+
 	// User debit transaction
 	userTx := models.WalletTransaction{
 		ID:          bson.NewObjectID(),
@@ -572,43 +699,24 @@ func PayWithWallet(c *gin.Context) {
 	}
 	_, _ = config.GetCollection("wallet_transactions").InsertOne(ctx, userTx)
 
-	// Driver Wallet credit
-	splitFraction := config.AppConfig.DriverWalletSplitPct
-	platformFeePct := int(math.Round((1 - splitFraction) * 100))
-	driverAmount := math.Round(booking.TotalAmount*splitFraction*100) / 100
-
-	_, _ = config.GetCollection("drivers").UpdateOne(ctx,
-		bson.M{"_id": booking.Driver},
-		bson.M{"$inc": bson.M{"walletBalance": driverAmount}},
-	)
-
-	driverTx := models.WalletTransaction{
-		ID:          bson.NewObjectID(),
-		Owner:       booking.Driver,
-		OwnerModel:  "Driver",
-		Type:        "credit",
-		Amount:      driverAmount,
-		Description: fmt.Sprintf("Earnings for booking %s (after %d%% fee)", booking.ID.Hex(), platformFeePct),
-		Booking:     &booking.ID,
-		Status:      "completed",
-		CreatedAt:   now,
-		UpdatedAt:   now,
+	booking.PaymentStatus = "paid"
+	if booking.Status == "completed" {
+		SettleDriverEscrow(ctx, &booking)
+	} else {
+		notif := models.Notification{
+			ID:        bson.NewObjectID(),
+			User:      booking.Driver,
+			UserModel: "Driver",
+			Title:     "Payment Escrowed",
+			Message:   fmt.Sprintf("Payment of ₹%.2f received via Wallet. Earnings will release to your wallet once the trip completes.", booking.TotalAmount),
+			Type:      "payment",
+			Link:      fmt.Sprintf("/bookings/%s", booking.ID.Hex()),
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		_, _ = config.GetCollection("notifications").InsertOne(ctx, notif)
+		socket.EmitNotification(booking.Driver.Hex(), notif)
 	}
-	_, _ = config.GetCollection("wallet_transactions").InsertOne(ctx, driverTx)
-
-	// Notifications & Emails
-	notif := models.Notification{
-		ID:        bson.NewObjectID(),
-		User:      booking.Driver,
-		UserModel: "Driver",
-		Title:     "Payment Received",
-		Message:   fmt.Sprintf("Payment of ₹%.2f received (paid via Wallet). ₹%.2f added to your wallet.", booking.TotalAmount, driverAmount),
-		Type:      "payment",
-		Link:      fmt.Sprintf("/bookings/%s", booking.ID.Hex()),
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-	_, _ = config.GetCollection("notifications").InsertOne(ctx, notif)
 
 	var driver models.Driver
 	_ = config.GetCollection("drivers").FindOne(ctx, bson.M{"_id": booking.Driver}).Decode(&driver)
@@ -621,7 +729,6 @@ func PayWithWallet(c *gin.Context) {
 		"driverId":      booking.Driver.Hex(),
 		"userId":        userOID.Hex(),
 		"totalAmount":   booking.TotalAmount,
-		"driverAmount":  driverAmount,
 		"paymentMethod": "wallet",
 	}
 	_ = config.PublishKafkaMessage(config.TopicPaymentCompleted, booking.ID.Hex(), payload)
@@ -633,7 +740,7 @@ func PayWithWallet(c *gin.Context) {
 func VerifyWebhook(c *gin.Context) {
 	signature := c.GetHeader("X-Razorpay-Signature")
 	webhookSecret := config.AppConfig.RazorpayWebhookSecret
-	if webhookSecret == "" {
+	if webhookSecret == "" && config.AppConfig.AppEnv != "production" {
 		webhookSecret = config.AppConfig.RazorpayKeySecret
 	}
 	if webhookSecret == "" {
@@ -645,6 +752,7 @@ func VerifyWebhook(c *gin.Context) {
 		return
 	}
 
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 	rawBody, err := io.ReadAll(c.Request.Body)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "Failed to read request body"})
@@ -711,7 +819,41 @@ func VerifyWebhook(c *gin.Context) {
 		).Decode(&updated)
 
 		if err == nil {
-			ReconcilePayment(&updated, "razorpay_webhook")
+			if updated.Type == "wallet_topup" || updated.Booking.IsZero() {
+				ownerModel := updated.OwnerModel
+				if ownerModel == "" {
+					ownerModel = "User"
+				}
+				collName := "users"
+				if ownerModel == "Driver" {
+					collName = "drivers"
+				}
+				if updated.Amount > 0 && !updated.User.IsZero() {
+					_, _ = config.GetCollection(collName).UpdateOne(ctx,
+						bson.M{"_id": updated.User},
+						bson.M{"$inc": bson.M{"walletBalance": updated.Amount}},
+					)
+					_, _ = config.GetCollection("wallet_transactions").InsertOne(ctx, models.WalletTransaction{
+						ID:          bson.NewObjectID(),
+						Owner:       updated.User,
+						OwnerModel:  ownerModel,
+						Amount:      updated.Amount,
+						Type:        "credit",
+						Description: "Wallet recharge via Razorpay webhook",
+						Status:      "completed",
+						CreatedAt:   now,
+						UpdatedAt:   now,
+					})
+					socket.EmitNotification(updated.User.Hex(), map[string]interface{}{
+						"title":   "Wallet Recharged",
+						"message": fmt.Sprintf("₹%.2f has been added to your wallet.", updated.Amount),
+						"type":    "payment",
+						"link":    "/wallet",
+					})
+				}
+			} else {
+				ReconcilePayment(&updated, "razorpay_webhook")
+			}
 		}
 
 		c.JSON(http.StatusOK, gin.H{"received": true, "status": "ok", "message": "Payment reconciled successfully"})
