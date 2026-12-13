@@ -258,3 +258,31 @@ func TestDriversRadarEndpoint_Validation(t *testing.T) {
 		})
 	}
 }
+
+func TestPrometheusMetricsEndpoint_TokenProtected(t *testing.T) {
+	r := setupTestEngine()
+	config.AppConfig.MetricsToken = "prom-secret-token"
+
+	wNoAuth := httptest.NewRecorder()
+	reqNoAuth := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	r.ServeHTTP(wNoAuth, reqNoAuth)
+	if wNoAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("Expected 401 without bearer token, got %d", wNoAuth.Code)
+	}
+
+	wBadAuth := httptest.NewRecorder()
+	reqBadAuth := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	reqBadAuth.Header.Set("Authorization", "Bearer wrong-token")
+	r.ServeHTTP(wBadAuth, reqBadAuth)
+	if wBadAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("Expected 401 with wrong bearer token, got %d", wBadAuth.Code)
+	}
+
+	wGoodAuth := httptest.NewRecorder()
+	reqGoodAuth := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	reqGoodAuth.Header.Set("Authorization", "Bearer prom-secret-token")
+	r.ServeHTTP(wGoodAuth, reqGoodAuth)
+	if wGoodAuth.Code != http.StatusOK {
+		t.Fatalf("Expected 200 with valid bearer token, got %d", wGoodAuth.Code)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -88,7 +89,14 @@ return current
 			}
 			count, err := config.RedisClient.Eval(ctx, rlLua, []string{key}, ttlSec).Int64()
 			if err == nil {
+				c.Header("X-RateLimit-Limit", strconv.Itoa(limit))
+				remaining := int64(limit) - count
+				if remaining < 0 {
+					remaining = 0
+				}
+				c.Header("X-RateLimit-Remaining", strconv.FormatInt(remaining, 10))
 				if count > int64(limit) {
+					c.Header("Retry-After", strconv.FormatInt(ttlSec, 10))
 					c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 						"message": "Too many requests. Please try again later.",
 					})
@@ -100,7 +108,14 @@ return current
 		}
 
 		// In-memory fallback
+		c.Header("X-RateLimit-Limit", strconv.Itoa(limit))
 		if !mem.allow(clientIP, limit, window) {
+			retryAfter := int64(window.Seconds())
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
+			c.Header("X-RateLimit-Remaining", "0")
+			c.Header("Retry-After", strconv.FormatInt(retryAfter, 10))
 			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 				"message": "Too many requests. Please try again later.",
 			})

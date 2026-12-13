@@ -736,6 +736,17 @@ func PayWithWallet(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "Payment successful using wallet"})
 }
 
+// VerifyWebhookSignature performs constant-time HMAC-SHA256 verification of Razorpay webhook payloads.
+func VerifyWebhookSignature(rawBody []byte, signature, secret string) bool {
+	if secret == "" || signature == "" {
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(rawBody)
+	expectedSig := hex.EncodeToString(mac.Sum(nil))
+	return hmac.Equal([]byte(expectedSig), []byte(signature))
+}
+
 // POST /api/v1/payments/webhook
 func VerifyWebhook(c *gin.Context) {
 	signature := c.GetHeader("X-Razorpay-Signature")
@@ -759,11 +770,7 @@ func VerifyWebhook(c *gin.Context) {
 		return
 	}
 
-	mac := hmac.New(sha256.New, []byte(webhookSecret))
-	mac.Write(rawBody)
-	expectedSig := hex.EncodeToString(mac.Sum(nil))
-
-	if !hmac.Equal([]byte(expectedSig), []byte(signature)) {
+	if !VerifyWebhookSignature(rawBody, signature, webhookSecret) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid webhook signature"})
 		return
 	}

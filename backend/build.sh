@@ -5,10 +5,10 @@ echo "=== MyMate Go Build Script ==="
 
 # Check if Go is installed in the environment
 if ! command -v go &> /dev/null; then
-    echo "==> Go compiler not found in container. Downloading Go 1.24 (linux-amd64)..."
-    curl -fsSL https://go.dev/dl/go1.24.0.linux-amd64.tar.gz -o /tmp/go1.24.tar.gz
-    tar -xzf /tmp/go1.24.tar.gz -C /tmp
-    rm -f /tmp/go1.24.tar.gz
+    echo "==> Go compiler not found in container. Downloading Go 1.26.0 (linux-amd64)..."
+    curl -fsSL https://go.dev/dl/go1.26.0.linux-amd64.tar.gz -o /tmp/go1.26.tar.gz
+    tar -xzf /tmp/go1.26.tar.gz -C /tmp
+    rm -f /tmp/go1.26.tar.gz
     export GOROOT=/tmp/go
     export PATH="/tmp/go/bin:$PATH"
 fi

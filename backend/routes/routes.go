@@ -2,8 +2,10 @@ package routes
 
 import (
 	"context"
+	"crypto/subtle"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -49,8 +51,31 @@ func SetupRoutes(r *gin.Engine) {
 	// Static uploads directory
 	r.Static("/uploads", "./uploads")
 
-	// Standard Prometheus Scrape Endpoint
-	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
+	// Prometheus Scrape Endpoint (protected by METRICS_TOKEN when configured, or admin in production)
+	r.GET("/metrics", func(c *gin.Context) {
+		token := ""
+		if config.AppConfig != nil {
+			token = config.AppConfig.MetricsToken
+		}
+		if token != "" {
+			authHeader := c.GetHeader("Authorization")
+			provided := strings.TrimPrefix(authHeader, "Bearer ")
+			if subtle.ConstantTimeCompare([]byte(provided), []byte(token)) != 1 {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"message": "Unauthorized metrics access"})
+				return
+			}
+		} else if config.AppConfig != nil && config.AppConfig.AppEnv == "production" {
+			middleware.Protect()(c)
+			if c.IsAborted() {
+				return
+			}
+			middleware.AuthorizeAdmin()(c)
+			if c.IsAborted() {
+				return
+			}
+		}
+		promhttp.Handler().ServeHTTP(c.Writer, c.Request)
+	})
 
 	// Liveness Check
 	r.GET("/health", func(c *gin.Context) {

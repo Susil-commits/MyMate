@@ -52,6 +52,7 @@ type Config struct {
 	CompanyAddress             string
 	CompanySAC                 string
 	TrustedProxies             []string
+	MetricsToken               string
 }
 
 var AppConfig *Config
@@ -153,6 +154,7 @@ func LoadConfig() *Config {
 		CompanyAddress:        getEnv("PLATFORM_COMPANY_ADDRESS", "DLF Cyber City, Sector 24, Gurugram, Haryana - 122002"),
 		CompanySAC:            getEnv("PLATFORM_COMPANY_SAC", "9964"),
 		TrustedProxies:        trustedProxies,
+		MetricsToken:          getEnv("METRICS_TOKEN", ""),
 	}
 
 	if AppConfig.AppEnv == "production" && AppConfig.JWTSecret == "mymate_jwt_2026_key" {
