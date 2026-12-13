@@ -64,8 +64,8 @@ export default defineConfig({
             ) {
               return 'vendor';
             }
-            if (id.includes('framer-motion') || id.includes('lucide-react')) {
-              return 'ui';
+            if (id.includes('recharts')) {
+              return 'charts';
             }
             if (id.includes('react-leaflet')) {
               return 'react-leaflet';

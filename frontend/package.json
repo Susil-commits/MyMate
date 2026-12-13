@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
+    "test": "vitest run",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -20,7 +21,6 @@
     "eslint": "^10.3.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.2",
-    "framer-motion": "^12.42.2",
     "globals": "^17.6.0",
     "leaflet": "^1.9.4",
     "leaflet-routing-machine": "^3.2.12",
@@ -35,7 +35,6 @@
     "react-leaflet": "^5.0.0",
     "react-router-dom": "^7.17.0",
     "recharts": "^3.9.2",
-    "socket.io-client": "^4.8.3",
     "tailwindcss": "^4.3.1",
     "vite": "^8.0.12",
     "vite-plugin-compression": "^0.5.1",

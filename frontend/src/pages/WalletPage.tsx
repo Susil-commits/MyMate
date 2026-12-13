@@ -7,6 +7,7 @@ import {
   HiArrowUp,
   HiCash,
   HiCheckCircle,
+  HiDownload,
 } from "react-icons/hi";
 import api from "../api/axios";
 import { useAuth } from "../context/AuthContext";
@@ -15,7 +16,12 @@ import BackButton from "../components/BackButton";
 import Modal from "../components/Modal";
 import StatusBadge from "../components/StatusBadge";
 import { loadRazorpay } from "../utils/loadRazorpay";
-import { RAZORPAY_KEY_ID, formatINR, newIdempotencyKey } from "../utils/constants";
+import {
+  RAZORPAY_KEY_ID,
+  formatINR,
+  newIdempotencyKey,
+  escapeCSVCell,
+} from "../utils/constants";
 
 interface WalletTransaction {
   _id: string;
@@ -361,9 +367,45 @@ export default function WalletPage() {
 
       {/* Wallet Ledger */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
-        <div className="flex items-center gap-2 mb-5">
-          <HiClock className="w-4 h-4 text-slate-400" />
-          <h2 className="text-base font-bold text-slate-900 dark:text-white">Ledger History</h2>
+        <div className="flex items-center justify-between gap-3 mb-5">
+          <div className="flex items-center gap-2">
+            <HiClock className="w-4 h-4 text-slate-400" />
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">Ledger History</h2>
+          </div>
+          {transactions.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const header = ["Date", "Type", "Description", "Amount (INR)"].map(escapeCSVCell).join(",");
+                const rows = transactions.map((txn) =>
+                  [
+                    new Date(txn.createdAt).toISOString(),
+                    txn.type.toUpperCase(),
+                    txn.description,
+                    txn.type === "credit" ? txn.amount : -txn.amount,
+                  ]
+                    .map(escapeCSVCell)
+                    .join(",")
+                );
+                const blob = new Blob([[header, ...rows].join("\n")], {
+                  type: "text/csv;charset=utf-8;",
+                });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+                link.href = url;
+                link.download = `mymate-wallet-statement-${new Date().toISOString().slice(0, 10)}.csv`;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                URL.revokeObjectURL(url);
+                toast.success("Wallet statement exported");
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <HiDownload className="w-3.5 h-3.5" />
+              Export CSV
+            </button>
+          )}
         </div>
 
         {transactions.length === 0 ? (

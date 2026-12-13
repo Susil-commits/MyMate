@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { HiShieldCheck, HiExclamationCircle, HiX } from "react-icons/hi";
 import NotificationBell from "../components/NotificationBell";
 import ThemeToggle from "../components/ThemeToggle";
+import { openCommandPalette } from "../components/CommandPalette";
 
 export default function AdminLayout(): React.ReactElement {
   const { logout } = useAuth();
@@ -64,6 +65,17 @@ export default function AdminLayout(): React.ReactElement {
             </div>
 
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={openCommandPalette}
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                title="Quick Command Palette (Ctrl+K / Cmd+K)"
+              >
+                <span>Jump</span>
+                <kbd className="font-mono text-[10px] px-1 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                  ⌘K
+                </kbd>
+              </button>
               <ThemeToggle />
               <NotificationBell />
               <button

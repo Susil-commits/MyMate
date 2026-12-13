@@ -63,3 +63,9 @@ export const newIdempotencyKey = () => {
   }
   return `idem_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 };
+
+export const escapeCSVCell = (value) => {
+  const raw = String(value ?? "");
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+};
