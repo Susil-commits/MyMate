@@ -41,6 +41,9 @@ jobs:
       - name: Run ESLint
         run: npm run lint
 
+      - name: Run Unit Tests
+        run: npm test
+
       - name: Run Vite Build
         run: npm run build
         env:
