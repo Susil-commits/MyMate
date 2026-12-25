@@ -144,6 +144,28 @@ func CreateShiftRoster(c *gin.Context) {
 	}
 
 	now := time.Now().UTC()
+	// Atomically reserve organization monthly budget before inserting the shift
+	if totalCost > 0 {
+		bRes, bErr := config.GetCollection("organizations").UpdateOne(ctx,
+			bson.M{
+				"_id": org.ID,
+				"$or": bson.A{
+					bson.M{"monthlyBudget": bson.M{"$lte": 0}},
+					bson.M{"monthlyBudget": nil},
+					bson.M{"$expr": bson.M{"$lte": bson.A{
+						bson.M{"$add": bson.A{"$currentMonthSpend", totalCost}},
+						"$monthlyBudget",
+					}}},
+				},
+			},
+			bson.M{"$inc": bson.M{"currentMonthSpend": totalCost}, "$set": bson.M{"updatedAt": now}},
+		)
+		if bErr != nil || bRes.MatchedCount == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"message": "Shift cost exceeds organization's remaining monthly budget"})
+			return
+		}
+	}
+
 	shift := models.ShiftRoster{
 		ID:                 bson.NewObjectID(),
 		OrganizationID:     org.ID,
@@ -170,15 +192,18 @@ func CreateShiftRoster(c *gin.Context) {
 
 	_, err = config.GetCollection("shifts").InsertOne(ctx, shift)
 	if err != nil {
+		if totalCost > 0 {
+			rvCtx, rvCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, _ = config.GetCollection("organizations").UpdateOne(rvCtx,
+				bson.M{"_id": org.ID},
+				bson.M{"$inc": bson.M{"currentMonthSpend": -totalCost}},
+			)
+			rvCancel()
+		}
 		telemetry.LogError("Failed to insert shift roster", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to schedule chauffeur shift"})
 		return
 	}
-
-	_, _ = config.GetCollection("organizations").UpdateOne(ctx,
-		bson.M{"_id": org.ID},
-		bson.M{"$inc": bson.M{"currentMonthSpend": totalCost}, "$set": bson.M{"updatedAt": now}},
-	)
 
 	notif := models.Notification{
 		ID:        bson.NewObjectID(),
@@ -250,6 +275,9 @@ func GetOrganizationShifts(c *gin.Context) {
 
 	var shifts []models.ShiftRoster
 	_ = cursor.All(ctx, &shifts)
+	if shifts == nil {
+		shifts = []models.ShiftRoster{}
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"organization": org.Name,
@@ -288,6 +316,9 @@ func GetDriverShifts(c *gin.Context) {
 
 	var shifts []models.ShiftRoster
 	_ = cursor.All(ctx, &shifts)
+	if shifts == nil {
+		shifts = []models.ShiftRoster{}
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"shifts": shifts,
@@ -395,6 +426,9 @@ func ParseShiftDates(startStr, endStr string) (time.Time, time.Time, error) {
 
 	if startDate.After(endDate) {
 		return time.Time{}, time.Time{}, fmt.Errorf("shift start date cannot be after end date")
+	}
+	if endDate.Sub(startDate) > 366*24*time.Hour {
+		return time.Time{}, time.Time{}, fmt.Errorf("shift roster window cannot exceed 366 days")
 	}
 
 	return startDate, endDate, nil

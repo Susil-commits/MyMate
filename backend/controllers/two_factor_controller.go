@@ -80,10 +80,13 @@ func Generate2FA(c *gin.Context) {
 	secret := key.Secret()
 
 	// Store in pendingTwoFactorSecret so an existing enabled secret is never overwritten before confirmation
-	_, _ = config.GetCollection(collName).UpdateOne(ctx,
+	if _, err := config.GetCollection(collName).UpdateOne(ctx,
 		bson.M{"_id": userOID},
 		bson.M{"$set": bson.M{"pendingTwoFactorSecret": secret, "updatedAt": time.Now()}},
-	)
+	); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to store 2FA setup secret"})
+		return
+	}
 
 	pngBytes, err := qrcode.Encode(key.URL(), qrcode.Medium, 256)
 	if err != nil {
@@ -151,7 +154,7 @@ func Enable2FA(c *gin.Context) {
 		return
 	}
 
-	_, _ = config.GetCollection(collName).UpdateOne(ctx,
+	if _, err := config.GetCollection(collName).UpdateOne(ctx,
 		bson.M{"_id": userOID},
 		bson.M{
 			"$set": bson.M{
@@ -163,7 +166,10 @@ func Enable2FA(c *gin.Context) {
 				"pendingTwoFactorSecret": "",
 			},
 		},
-	)
+	); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to enable Two-Factor Authentication"})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -222,7 +228,7 @@ func Disable2FA(c *gin.Context) {
 		return
 	}
 
-	_, _ = config.GetCollection(collName).UpdateOne(ctx,
+	if _, err := config.GetCollection(collName).UpdateOne(ctx,
 		bson.M{"_id": userOID},
 		bson.M{
 			"$set": bson.M{
@@ -234,7 +240,10 @@ func Disable2FA(c *gin.Context) {
 				"pendingTwoFactorSecret": "",
 			},
 		},
-	)
+	); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to disable Two-Factor Authentication"})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

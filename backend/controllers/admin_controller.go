@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -16,9 +17,19 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"mymate-backend/config"
+	"mymate-backend/middleware"
 	"mymate-backend/models"
 	"mymate-backend/utils"
 )
+
+func invalidateAdminStatsCache() {
+	if config.RedisClient == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = config.RedisClient.Del(ctx, "admin:dashboard:stats", "admin:metrics:summary").Err()
+}
 
 type verifyDriverReq struct {
 	Status string `json:"status" binding:"required,oneof=approved rejected"`
@@ -71,43 +82,68 @@ func GetDashboardStats(c *gin.Context) {
 
 	notDeleted := bson.M{"deletedAt": nil}
 
-	totalDrivers, _ := config.GetCollection("drivers").CountDocuments(ctx, notDeleted)
-	activeDrivers, _ := config.GetCollection("drivers").CountDocuments(ctx, bson.M{
-		"isActive":  true,
-		"kycStatus": "approved",
-		"deletedAt": nil,
-	})
-	totalUsers, _ := config.GetCollection("users").CountDocuments(ctx, notDeleted)
-	totalBookings, _ := config.GetCollection("bookings").CountDocuments(ctx, bson.M{})
-	pendingKyc, _ := config.GetCollection("drivers").CountDocuments(ctx, bson.M{
-		"kycStatus": "pending",
-		"deletedAt": nil,
-	})
-	completedBookings, _ := config.GetCollection("bookings").CountDocuments(ctx, bson.M{"status": "completed"})
-	cancelledBookings, _ := config.GetCollection("bookings").CountDocuments(ctx, bson.M{
-		"status": bson.M{"$in": []string{"cancelled", "rejected"}},
-	})
+	var (
+		totalDrivers      int64
+		activeDrivers     int64
+		totalUsers        int64
+		totalBookings     int64
+		pendingKyc        int64
+		completedBookings int64
+		cancelledBookings int64
+		revenue           float64
+		wg                sync.WaitGroup
+	)
 
-	// Revenue aggregate
-	pipeline := mongo.Pipeline{
-		bson.D{{Key: "$match", Value: bson.D{{Key: "status", Value: "completed"}}}},
-		bson.D{{Key: "$group", Value: bson.D{
-			{Key: "_id", Value: nil},
-			{Key: "revenue", Value: bson.D{{Key: "$sum", Value: "$amount"}}},
-		}}},
-	}
-
-	var revenue float64
-	cursor, err := config.GetCollection("payments").Aggregate(ctx, pipeline)
-	if err == nil {
-		var revResult []struct {
-			Revenue float64 `bson:"revenue"`
+	wg.Add(8)
+	go func() { defer wg.Done(); totalDrivers, _ = config.GetCollection("drivers").CountDocuments(ctx, notDeleted) }()
+	go func() {
+		defer wg.Done()
+		activeDrivers, _ = config.GetCollection("drivers").CountDocuments(ctx, bson.M{
+			"isActive":  true,
+			"kycStatus": "approved",
+			"deletedAt": nil,
+		})
+	}()
+	go func() { defer wg.Done(); totalUsers, _ = config.GetCollection("users").CountDocuments(ctx, notDeleted) }()
+	go func() { defer wg.Done(); totalBookings, _ = config.GetCollection("bookings").CountDocuments(ctx, bson.M{}) }()
+	go func() {
+		defer wg.Done()
+		pendingKyc, _ = config.GetCollection("drivers").CountDocuments(ctx, bson.M{
+			"kycStatus": "pending",
+			"deletedAt": nil,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		completedBookings, _ = config.GetCollection("bookings").CountDocuments(ctx, bson.M{"status": "completed"})
+	}()
+	go func() {
+		defer wg.Done()
+		cancelledBookings, _ = config.GetCollection("bookings").CountDocuments(ctx, bson.M{
+			"status": bson.M{"$in": []string{"cancelled", "rejected"}},
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		pipeline := mongo.Pipeline{
+			bson.D{{Key: "$match", Value: bson.D{{Key: "status", Value: "completed"}}}},
+			bson.D{{Key: "$group", Value: bson.D{
+				{Key: "_id", Value: nil},
+				{Key: "revenue", Value: bson.D{{Key: "$sum", Value: "$amount"}}},
+			}}},
 		}
-		if err := cursor.All(ctx, &revResult); err == nil && len(revResult) > 0 {
-			revenue = revResult[0].Revenue
+		cursor, err := config.GetCollection("payments").Aggregate(ctx, pipeline)
+		if err == nil {
+			var revResult []struct {
+				Revenue float64 `bson:"revenue"`
+			}
+			if err := cursor.All(ctx, &revResult); err == nil && len(revResult) > 0 {
+				revenue = revResult[0].Revenue
+			}
+			cursor.Close(ctx)
 		}
-		cursor.Close(ctx)
-	}
+	}()
+	wg.Wait()
 
 	statsData := gin.H{
 		"totalDrivers":      totalDrivers,
@@ -150,6 +186,21 @@ func GetAdminMetrics(c *gin.Context) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+
+	const metricsCacheKey = "admin:metrics:summary"
+	if config.RedisClient != nil {
+		if cached, cErr := config.RedisClient.Get(ctx, metricsCacheKey).Bytes(); cErr == nil {
+			var cachedData map[string]interface{}
+			if json.Unmarshal(cached, &cachedData) == nil {
+				c.JSON(http.StatusOK, gin.H{
+					"success": true,
+					"message": "Admin metrics retrieved successfully (cached)",
+					"data":    cachedData,
+				})
+				return
+			}
+		}
+	}
 
 	// 1. Bookings by status
 	statusPipeline := mongo.Pipeline{
@@ -241,15 +292,22 @@ func GetAdminMetrics(c *gin.Context) {
 		"deletedAt": nil,
 	})
 
+	metricsData := gin.H{
+		"bookingsByStatus":  bookingsByStatus,
+		"bookingsBreakdown": statusBreakdown,
+		"revenueByWeek":     revenueByWeek,
+		"activeDriverCount": activeDriverCount,
+	}
+	if config.RedisClient != nil {
+		if encoded, mErr := json.Marshal(metricsData); mErr == nil {
+			_ = config.RedisClient.Set(ctx, metricsCacheKey, encoded, 30*time.Second).Err()
+		}
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "Admin metrics retrieved successfully",
-		"data": gin.H{
-			"bookingsByStatus":   bookingsByStatus,
-			"bookingsBreakdown":  statusBreakdown,
-			"revenueByWeek":      revenueByWeek,
-			"activeDriverCount":  activeDriverCount,
-		},
+		"data":    metricsData,
 	})
 }
 
@@ -504,6 +562,14 @@ func VerifyDriver(c *gin.Context) {
 		"status":   req.Status,
 	}, c.ClientIP())
 
+	// Invalidate public/admin caches so verification change reflects immediately
+	if req.Status != "approved" && config.RedisClient != nil {
+		_ = config.GeoRemoveDriver(ctx, "drivers:active", driverOID.Hex())
+	}
+	middleware.ClearCachePrefix("drivers")
+	middleware.ClearCachePrefix("stats")
+	invalidateAdminStatsCache()
+
 	updated.Password = ""
 	updated.TwoFactorSecret = ""
 
@@ -532,11 +598,21 @@ func ToggleDriverActive(c *gin.Context) {
 	}
 
 	newStatus := !driver.IsActive
-	_, _ = config.GetCollection("drivers").UpdateOne(ctx,
-		bson.M{"_id": driverOID},
-		bson.M{"$set": bson.M{"isActive": newStatus, "updatedAt": time.Now()}},
-	)
+	update := bson.M{"$set": bson.M{"isActive": newStatus, "updatedAt": time.Now()}}
+	if !newStatus {
+		update["$inc"] = bson.M{"tokenVersion": 1}
+	}
+	if _, err := config.GetCollection("drivers").UpdateOne(ctx, bson.M{"_id": driverOID}, update); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "Failed to update driver status"})
+		return
+	}
 	driver.IsActive = newStatus
+	if !newStatus && config.RedisClient != nil {
+		_ = config.GeoRemoveDriver(ctx, "drivers:active", driverOID.Hex())
+	}
+	middleware.ClearCachePrefix("drivers")
+	middleware.ClearCachePrefix("stats")
+	invalidateAdminStatsCache()
 
 	adminID, _ := c.Get("userId")
 	adminOID, _ := adminID.(bson.ObjectID)
@@ -570,12 +646,15 @@ func SoftDeleteDriver(c *gin.Context) {
 	var driver models.Driver
 	err = config.GetCollection("drivers").FindOneAndUpdate(ctx,
 		bson.M{"_id": driverOID, "deletedAt": nil},
-		bson.M{"$set": bson.M{
-			"deletedAt":    now,
-			"isActive":     false,
-			"availability": "offline",
-			"updatedAt":    now,
-		}},
+		bson.M{
+			"$set": bson.M{
+				"deletedAt":    now,
+				"isActive":     false,
+				"availability": "offline",
+				"updatedAt":    now,
+			},
+			"$inc": bson.M{"tokenVersion": 1},
+		},
 		options.FindOneAndUpdate().SetReturnDocument(options.After),
 	).Decode(&driver)
 
@@ -583,6 +662,12 @@ func SoftDeleteDriver(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "Driver not found or already deleted"})
 		return
 	}
+	if config.RedisClient != nil {
+		_ = config.GeoRemoveDriver(ctx, "drivers:active", driverOID.Hex())
+	}
+	middleware.ClearCachePrefix("drivers")
+	middleware.ClearCachePrefix("stats")
+	invalidateAdminStatsCache()
 
 	adminID, _ := c.Get("userId")
 	adminOID, _ := adminID.(bson.ObjectID)
@@ -676,11 +761,16 @@ func ToggleUserActive(c *gin.Context) {
 	}
 
 	newStatus := !user.IsActive
-	_, _ = config.GetCollection("users").UpdateOne(ctx,
-		bson.M{"_id": userOID},
-		bson.M{"$set": bson.M{"isActive": newStatus, "updatedAt": time.Now()}},
-	)
+	update := bson.M{"$set": bson.M{"isActive": newStatus, "updatedAt": time.Now()}}
+	if !newStatus {
+		update["$inc"] = bson.M{"tokenVersion": 1}
+	}
+	if _, err := config.GetCollection("users").UpdateOne(ctx, bson.M{"_id": userOID}, update); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "Failed to update user status"})
+		return
+	}
 	user.IsActive = newStatus
+	invalidateAdminStatsCache()
 
 	adminID, _ := c.Get("userId")
 	adminOID, _ := adminID.(bson.ObjectID)
@@ -714,11 +804,14 @@ func SoftDeleteUser(c *gin.Context) {
 	var user models.User
 	err = config.GetCollection("users").FindOneAndUpdate(ctx,
 		bson.M{"_id": userOID, "deletedAt": nil},
-		bson.M{"$set": bson.M{
-			"deletedAt": now,
-			"isActive":  false,
-			"updatedAt": now,
-		}},
+		bson.M{
+			"$set": bson.M{
+				"deletedAt": now,
+				"isActive":  false,
+				"updatedAt": now,
+			},
+			"$inc": bson.M{"tokenVersion": 1},
+		},
 		options.FindOneAndUpdate().SetReturnDocument(options.After),
 	).Decode(&user)
 
@@ -726,6 +819,7 @@ func SoftDeleteUser(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "User not found or already deleted"})
 		return
 	}
+	invalidateAdminStatsCache()
 
 	adminID, _ := c.Get("userId")
 	adminOID, _ := adminID.(bson.ObjectID)

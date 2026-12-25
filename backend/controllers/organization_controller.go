@@ -11,11 +11,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"mymate-backend/config"
 	"mymate-backend/models"
 )
+
+var gstinRegex = regexp.MustCompile(`^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$`)
 
 type CreateOrgInput struct {
 	Name          string   `json:"name" binding:"required"`
@@ -40,10 +43,13 @@ func CreateOrganization(c *gin.Context) {
 	}
 
 	// Validate 15-character Indian GSTIN format
-	gstinRegex := regexp.MustCompile(`^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$`)
 	cleanGSTIN := strings.ToUpper(strings.TrimSpace(input.GSTIN))
 	if !gstinRegex.MatchString(cleanGSTIN) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid Indian GSTIN format (e.g. 27AAAAA0000A1Z5)"})
+		return
+	}
+	if math.IsNaN(input.MonthlyBudget) || math.IsInf(input.MonthlyBudget, 0) || input.MonthlyBudget < 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Monthly budget must be a valid non-negative amount"})
 		return
 	}
 
@@ -90,6 +96,10 @@ func CreateOrganization(c *gin.Context) {
 
 	_, err := config.GetCollection("organizations").InsertOne(ctx, org)
 	if err != nil {
+		if mongo.IsDuplicateKeyError(err) {
+			c.JSON(http.StatusConflict, gin.H{"message": "An organization with this GSTIN is already registered"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to create organization"})
 		return
 	}
@@ -128,12 +138,13 @@ func GetMyOrganization(c *gin.Context) {
 		return
 	}
 
-	var memberProfiles []gin.H
+	memberProfiles := make([]gin.H, 0)
 	if len(org.Members) > 0 {
 		userCursor, err := config.GetCollection("users").Find(ctx, bson.M{"_id": bson.M{"$in": org.Members}})
 		if err == nil {
 			var users []models.User
 			_ = userCursor.All(ctx, &users)
+			_ = userCursor.Close(ctx)
 			for _, u := range users {
 				memberProfiles = append(memberProfiles, gin.H{
 					"id":        u.ID.Hex(),
@@ -183,7 +194,7 @@ func AddCorporateMember(c *gin.Context) {
 
 	memberEmail := strings.ToLower(strings.TrimSpace(input.Email))
 	var member models.User
-	err = config.GetCollection("users").FindOne(ctx, bson.M{"email": memberEmail}).Decode(&member)
+	err = config.GetCollection("users").FindOne(ctx, bson.M{"email": memberEmail, "deletedAt": nil}).Decode(&member)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"message": "User not found with this email"})
 		return

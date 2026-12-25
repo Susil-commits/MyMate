@@ -123,6 +123,12 @@ func TestShiftRoster_DateRangeScenarios(t *testing.T) {
 			endDate:     "2026-11-20",
 			shouldError: true,
 		},
+		{
+			name:        "Excessive roster window (>366 days DoS guard)",
+			startDate:   "2026-01-01",
+			endDate:     "2030-01-01",
+			shouldError: true,
+		},
 	}
 
 	for _, tt := range tests {

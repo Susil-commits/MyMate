@@ -18,6 +18,7 @@ import (
 	"mymate-backend/config"
 	"mymate-backend/models"
 	"mymate-backend/services"
+	"mymate-backend/utils"
 )
 
 type chatReq struct {
@@ -47,7 +48,10 @@ func RecommendDrivers(c *gin.Context) {
 
 	userLat, err1 := strconv.ParseFloat(latStr, 64)
 	userLng, err2 := strconv.ParseFloat(lngStr, 64)
-	hasLocation := err1 == nil && err2 == nil
+	hasLocation := err1 == nil && err2 == nil &&
+		!math.IsNaN(userLat) && !math.IsInf(userLat, 0) &&
+		!math.IsNaN(userLng) && !math.IsInf(userLng, 0) &&
+		userLat >= -90 && userLat <= 90 && userLng >= -180 && userLng <= 180
 
 	filter := bson.M{
 		"kycStatus": "approved",
@@ -165,7 +169,7 @@ Return ONLY a JSON array of the top 3 driver IDs in order. Example: ["id1","id2"
 	}
 
 	// Heuristic Fallback Ranking
-	var scoredList []models.SanitizedDriver
+	scoredList := make([]models.SanitizedDriver, 0, len(drivers))
 	for _, d := range drivers {
 		s := (d.AverageRating / 5.0) * 40.0
 		expCap := math.Min(float64(d.ExperienceYears), 10.0)
@@ -216,19 +220,18 @@ func Chat(c *gin.Context) {
 		return
 	}
 
-	cleanMessage := strings.TrimSpace(req.Message)
+	cleanMessage := utils.TruncateRunes(strings.TrimSpace(req.Message), 1000)
 	if cleanMessage == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "Message is required and cannot be empty."})
 		return
 	}
-	if len(cleanMessage) > 1000 {
-		cleanMessage = cleanMessage[:1000]
-	}
+
+	contents, safeHistory := services.SanitizeConversationHistory(req.History, cleanMessage)
 
 	// If Gemini key is not configured, seamlessly serve via local platform knowledge engine
-	if config.AppConfig.GeminiAPIKey == "" {
+	if config.AppConfig == nil || config.AppConfig.GeminiAPIKey == "" {
 		fallbackResp := services.GetLocalPlatformResponse(cleanMessage)
-		updatedHistory := append(req.History,
+		updatedHistory := append(safeHistory,
 			services.ChatHistoryItem{Role: "user", Text: cleanMessage},
 			services.ChatHistoryItem{Role: "model", Text: fallbackResp},
 		)
@@ -240,7 +243,6 @@ func Chat(c *gin.Context) {
 		return
 	}
 
-	contents, safeHistory := services.SanitizeConversationHistory(req.History, cleanMessage)
 	responseText, err := services.CallGeminiCascade(contents, services.SystemInstruction)
 
 	source := "ai"
@@ -367,8 +369,11 @@ func VerifyKyc(c *gin.Context) {
 func GetDriverMatch(c *gin.Context) {
 	userLat, err1 := strconv.ParseFloat(c.Query("lat"), 64)
 	userLng, err2 := strconv.ParseFloat(c.Query("lng"), 64)
-	if err1 != nil || err2 != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "lat and lng query parameters are required"})
+	if err1 != nil || err2 != nil ||
+		math.IsNaN(userLat) || math.IsInf(userLat, 0) ||
+		math.IsNaN(userLng) || math.IsInf(userLng, 0) ||
+		userLat < -90 || userLat > 90 || userLng < -180 || userLng > 180 {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Valid lat and lng query parameters are required"})
 		return
 	}
 

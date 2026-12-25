@@ -15,6 +15,15 @@ import (
 
 // GET /api/v1/admin/audit-logs
 func GetAuditLogs(c *gin.Context) {
+	if config.DB == nil {
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"message": "Audit logs retrieved",
+			"data":    gin.H{"logs": []models.AuditLog{}},
+		})
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -44,6 +53,9 @@ func GetAuditLogs(c *gin.Context) {
 
 // Helper to log audit actions asynchronously
 func LogAudit(userOID *bson.ObjectID, userType, action string, details interface{}, ipAddress string) {
+	if config.DB == nil {
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

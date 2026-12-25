@@ -20,8 +20,18 @@ import (
 	"mymate-backend/config"
 	"mymate-backend/models"
 	"mymate-backend/socket"
+	"mymate-backend/telemetry"
 	"mymate-backend/utils"
 )
+
+var sharedRazorpayClient = &http.Client{
+	Timeout: 10 * time.Second,
+	Transport: &http.Transport{
+		MaxIdleConns:        50,
+		MaxIdleConnsPerHost: 20,
+		IdleConnTimeout:     60 * time.Second,
+	},
+}
 
 type createOrderReq struct {
 	BookingID string `json:"bookingId" binding:"required"`
@@ -58,11 +68,13 @@ func callRazorpayAPI(method, endpoint string, reqPayload interface{}) ([]byte, i
 		}
 	}
 
-	client := &http.Client{Timeout: 10 * time.Second}
 	var respBytes []byte
 	var statusCode int
 
-	retryErr := utils.RetryWithBackoff(context.Background(), utils.RetryConfig{
+	retryCtx, retryCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer retryCancel()
+
+	retryErr := utils.RetryWithBackoff(retryCtx, utils.RetryConfig{
 		MaxAttempts:     3,
 		InitialInterval: 150 * time.Millisecond,
 		MaxInterval:     1 * time.Second,
@@ -74,20 +86,20 @@ func callRazorpayAPI(method, endpoint string, reqPayload interface{}) ([]byte, i
 			bodyReader = bytes.NewReader(jsonBytes)
 		}
 
-		req, err := http.NewRequest(method, "https://api.razorpay.com/v1"+endpoint, bodyReader)
+		req, err := http.NewRequestWithContext(retryCtx, method, "https://api.razorpay.com/v1"+endpoint, bodyReader)
 		if err != nil {
 			return err
 		}
 		req.SetBasicAuth(keyID, keySecret)
 		req.Header.Set("Content-Type", "application/json")
 
-		resp, err := client.Do(req)
+		resp, err := sharedRazorpayClient.Do(req)
 		if err != nil {
 			return err // retry on network drop
 		}
 		defer resp.Body.Close()
 
-		respBytes, err = io.ReadAll(resp.Body)
+		respBytes, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		statusCode = resp.StatusCode
 		if err != nil {
 			return err
@@ -180,7 +192,10 @@ func CreateOrder(c *gin.Context) {
 	var rzpOrder struct {
 		ID string `json:"id"`
 	}
-	_ = json.Unmarshal(respBytes, &rzpOrder)
+	if err := json.Unmarshal(respBytes, &rzpOrder); err != nil || rzpOrder.ID == "" {
+		c.JSON(http.StatusBadGateway, gin.H{"message": "Payment gateway returned an invalid order response"})
+		return
+	}
 
 	// Upsert payment record
 	now := time.Now()
@@ -190,6 +205,8 @@ func CreateOrder(c *gin.Context) {
 			"booking":         booking.ID,
 			"user":            booking.User,
 			"driver":          booking.Driver,
+			"type":            "booking",
+			"method":          "razorpay",
 			"amount":          booking.TotalAmount,
 			"currency":        "inr",
 			"razorpayOrderId": rzpOrder.ID,
@@ -200,10 +217,14 @@ func CreateOrder(c *gin.Context) {
 			"createdAt": now,
 		},
 	}
-	_ = config.GetCollection("payments").FindOneAndUpdate(ctx, bson.M{
+	if dbErr := config.GetCollection("payments").FindOneAndUpdate(ctx, bson.M{
 		"booking": booking.ID,
 		"status":  "pending",
-	}, update, opts)
+	}, update, opts).Err(); dbErr != nil {
+		telemetry.LogError("Failed to persist payment order record", dbErr, "bookingId", booking.ID.Hex())
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to initialize payment order"})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"keyId":    config.AppConfig.RazorpayKeyID,
@@ -319,10 +340,20 @@ func SettleDriverEscrow(ctx context.Context, booking *models.Booking) bool {
 	platformFeePct := int(math.Round((1 - splitFraction) * 100))
 	driverAmount := math.Round(booking.TotalAmount*splitFraction*100) / 100
 
-	_, _ = config.GetCollection("drivers").UpdateOne(ctx,
+	drvRes, drvErr := config.GetCollection("drivers").UpdateOne(ctx,
 		bson.M{"_id": booking.Driver},
 		bson.M{"$inc": bson.M{"walletBalance": driverAmount}, "$set": bson.M{"updatedAt": now}},
 	)
+	if drvErr != nil || drvRes.MatchedCount == 0 {
+		rvCtx, rvCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _ = config.GetCollection("bookings").UpdateOne(rvCtx,
+			bson.M{"_id": booking.ID},
+			bson.M{"$set": bson.M{"driverCredited": false, "updatedAt": time.Now()}},
+		)
+		rvCancel()
+		telemetry.LogError("Escrow credit failed; rolled back driverCredited", drvErr, "bookingId", booking.ID.Hex())
+		return false
+	}
 
 	walletTx := models.WalletTransaction{
 		ID:          bson.NewObjectID(),
@@ -497,29 +528,54 @@ func RefundPayment(c *gin.Context) {
 		return
 	}
 	if booking.PaymentStatus != "paid" {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "This booking has not been paid"})
+		c.JSON(http.StatusBadRequest, gin.H{"message": "This booking has not been paid or is already refunded"})
 		return
+	}
+
+	now := time.Now()
+	// Atomically claim refund lock (paid -> refunding) so concurrent admin requests cannot double-refund
+	claimRes, claimErr := config.GetCollection("bookings").UpdateOne(ctx,
+		bson.M{"_id": booking.ID, "paymentStatus": "paid"},
+		bson.M{"$set": bson.M{"paymentStatus": "refunding", "updatedAt": now}},
+	)
+	if claimErr != nil || claimRes.ModifiedCount == 0 {
+		c.JSON(http.StatusConflict, gin.H{"message": "Refund is already in progress or completed for this booking"})
+		return
+	}
+
+	revertRefundLock := func() {
+		rvCtx, rvCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _ = config.GetCollection("bookings").UpdateOne(rvCtx,
+			bson.M{"_id": booking.ID, "paymentStatus": "refunding"},
+			bson.M{"$set": bson.M{"paymentStatus": "paid", "updatedAt": time.Now()}},
+		)
+		rvCancel()
 	}
 
 	var payment models.Payment
 	err = config.GetCollection("payments").FindOne(ctx, bson.M{"booking": booking.ID, "status": "completed"}).Decode(&payment)
-	now := time.Now()
 
 	if err == nil && payment.Method != "wallet" && payment.RazorpayPaymentID != "" {
 		amountPaise := int64(math.Round(payment.Amount * 100))
 		endpoint := fmt.Sprintf("/payments/%s/refund", payment.RazorpayPaymentID)
 		respBytes, statusCode, rzpErr := callRazorpayAPI("POST", endpoint, map[string]interface{}{"amount": amountPaise})
 		if rzpErr != nil || statusCode >= 400 {
+			revertRefundLock()
 			c.JSON(http.StatusBadGateway, gin.H{"message": "Refund failed", "error": string(respBytes)})
 			return
 		}
 		_, _ = config.GetCollection("payments").UpdateOne(ctx, bson.M{"_id": payment.ID}, bson.M{"$set": bson.M{"status": "refunded", "updatedAt": now}})
 	} else {
 		// Wallet payment or fallback refund directly to user wallet
-		_, _ = config.GetCollection("users").UpdateOne(ctx,
+		uRes, uErr := config.GetCollection("users").UpdateOne(ctx,
 			bson.M{"_id": booking.User},
 			bson.M{"$inc": bson.M{"walletBalance": booking.TotalAmount}, "$set": bson.M{"updatedAt": now}},
 		)
+		if uErr != nil || uRes.MatchedCount == 0 {
+			revertRefundLock()
+			c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to credit refund to user wallet"})
+			return
+		}
 		_, _ = config.GetCollection("wallet_transactions").InsertOne(ctx, models.WalletTransaction{
 			ID:          bson.NewObjectID(),
 			Owner:       booking.User,
@@ -651,17 +707,23 @@ func PayWithWallet(c *gin.Context) {
 
 	now := time.Now()
 
-	// Atomically update booking payment status (must currently be pending to prevent double spending / race conditions)
+	// Atomically update booking payment status (must currently be pending & non-cancelled to prevent double spending / cancel races)
 	res, updateErr := config.GetCollection("bookings").UpdateOne(ctx,
-		bson.M{"_id": booking.ID, "paymentStatus": "pending"},
+		bson.M{
+			"_id":           booking.ID,
+			"paymentStatus": "pending",
+			"status":        bson.M{"$nin": bson.A{"cancelled", "rejected"}},
+		},
 		bson.M{"$set": bson.M{"paymentStatus": "paid", "updatedAt": now}},
 	)
 	if updateErr != nil || res.ModifiedCount == 0 {
-		// Roll back wallet deduction if booking was already paid concurrently
-		_, _ = config.GetCollection("users").UpdateOne(ctx,
+		// Roll back wallet deduction if booking was already paid or cancelled concurrently
+		rvCtx, rvCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _ = config.GetCollection("users").UpdateOne(rvCtx,
 			bson.M{"_id": userOID},
 			bson.M{"$inc": bson.M{"walletBalance": booking.TotalAmount}},
 		)
+		rvCancel()
 		c.JSON(http.StatusBadRequest, gin.H{"message": "This booking is already paid or cannot be processed"})
 		return
 	}
@@ -795,6 +857,10 @@ func VerifyWebhook(c *gin.Context) {
 	if event.Event == "payment.captured" {
 		orderID := event.Payload.Payment.Entity.OrderID
 		paymentID := event.Payload.Payment.Entity.ID
+		if orderID == "" {
+			c.JSON(http.StatusOK, gin.H{"received": true, "status": "ignored", "message": "Missing order_id"})
+			return
+		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -836,10 +902,21 @@ func VerifyWebhook(c *gin.Context) {
 					collName = "drivers"
 				}
 				if updated.Amount > 0 && !updated.User.IsZero() {
-					_, _ = config.GetCollection(collName).UpdateOne(ctx,
+					uRes, uErr := config.GetCollection(collName).UpdateOne(ctx,
 						bson.M{"_id": updated.User},
 						bson.M{"$inc": bson.M{"walletBalance": updated.Amount}},
 					)
+					if uErr != nil || uRes.MatchedCount == 0 {
+						rvCtx, rvCancel := context.WithTimeout(context.Background(), 5*time.Second)
+						_, _ = config.GetCollection("payments").UpdateOne(rvCtx,
+							bson.M{"_id": updated.ID},
+							bson.M{"$set": bson.M{"status": "pending", "updatedAt": time.Now()}},
+						)
+						rvCancel()
+						telemetry.LogError("Webhook wallet credit failed; reverted payment to pending", uErr, "paymentId", updated.ID.Hex())
+						c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to credit wallet"})
+						return
+					}
 					_, _ = config.GetCollection("wallet_transactions").InsertOne(ctx, models.WalletTransaction{
 						ID:          bson.NewObjectID(),
 						Owner:       updated.User,

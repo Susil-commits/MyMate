@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -37,8 +38,14 @@ func TriggerEmergencySOS(c *gin.Context) {
 	var input TriggerSOSInput
 	_ = c.ShouldBindJSON(&input)
 
+	input.Reason = utils.TruncateRunes(strings.TrimSpace(input.Reason), 500)
 	if input.Reason == "" {
 		input.Reason = "Emergency SOS Alert"
+	}
+	if math.IsNaN(input.Lat) || math.IsInf(input.Lat, 0) || input.Lat < -90 || input.Lat > 90 ||
+		math.IsNaN(input.Lng) || math.IsInf(input.Lng, 0) || input.Lng < -180 || input.Lng > 180 {
+		input.Lat = 0
+		input.Lng = 0
 	}
 
 	if config.DB == nil {

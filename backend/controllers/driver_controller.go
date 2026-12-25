@@ -53,18 +53,18 @@ func GetDrivers(c *gin.Context) {
 	}
 
 	if search != "" {
-		filter["$text"] = bson.M{"$search": search}
+		filter["$text"] = bson.M{"$search": utils.TruncateRunes(strings.TrimSpace(search), 200)}
 	}
 	if locality != "" {
-		filter["locality"] = bson.M{"$regex": regexp.QuoteMeta(locality), "$options": "i"}
+		filter["locality"] = bson.M{"$regex": regexp.QuoteMeta(utils.TruncateRunes(strings.TrimSpace(locality), 100)), "$options": "i"}
 	}
 	if minExp != "" {
-		if exp, err := strconv.ParseFloat(minExp, 64); err == nil {
+		if exp, err := strconv.ParseFloat(minExp, 64); err == nil && !math.IsNaN(exp) && !math.IsInf(exp, 0) && exp >= 0 {
 			filter["experienceYears"] = bson.M{"$gte": exp}
 		}
 	}
 	if minRating != "" {
-		if r, err := strconv.ParseFloat(minRating, 64); err == nil {
+		if r, err := strconv.ParseFloat(minRating, 64); err == nil && !math.IsNaN(r) && !math.IsInf(r, 0) && r >= 0 && r <= 5 {
 			filter["averageRating"] = bson.M{"$gte": r}
 		}
 	}
@@ -96,12 +96,12 @@ func GetDrivers(c *gin.Context) {
 	if hireType != "" {
 		rateFilter := bson.M{}
 		if minRate != "" {
-			if mr, err := strconv.ParseFloat(minRate, 64); err == nil {
+			if mr, err := strconv.ParseFloat(minRate, 64); err == nil && !math.IsNaN(mr) && !math.IsInf(mr, 0) && mr >= 0 {
 				rateFilter["$gte"] = mr
 			}
 		}
 		if maxRate != "" {
-			if mr, err := strconv.ParseFloat(maxRate, 64); err == nil {
+			if mr, err := strconv.ParseFloat(maxRate, 64); err == nil && !math.IsNaN(mr) && !math.IsInf(mr, 0) && mr >= 0 {
 				rateFilter["$lte"] = mr
 			}
 		}
@@ -137,7 +137,7 @@ func GetDrivers(c *gin.Context) {
 	total, _ := config.DB.Collection("drivers").CountDocuments(ctx, filter)
 	cursor, err := config.DB.Collection("drivers").Find(ctx, filter, findOpts)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"message": "Query failed", "error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to fetch drivers"})
 		return
 	}
 	defer cursor.Close(ctx)
@@ -145,9 +145,9 @@ func GetDrivers(c *gin.Context) {
 	var drivers []models.Driver
 	_ = cursor.All(ctx, &drivers)
 
-	var sanitized []models.SanitizedDriver
-	for _, d := range drivers {
-		sanitized = append(sanitized, models.SanitizeDriver(&d, false))
+	sanitized := make([]models.SanitizedDriver, 0, len(drivers))
+	for i := range drivers {
+		sanitized = append(sanitized, models.SanitizeDriver(&drivers[i], false))
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -185,14 +185,14 @@ func GetNearbyDriversRadar(c *gin.Context) {
 
 	userLat, errLat := strconv.ParseFloat(latStr, 64)
 	userLng, errLng := strconv.ParseFloat(lngStr, 64)
-	if errLat != nil || errLng != nil || userLat < -90 || userLat > 90 || userLng < -180 || userLng > 180 {
+	if errLat != nil || errLng != nil || math.IsNaN(userLat) || math.IsInf(userLat, 0) || math.IsNaN(userLng) || math.IsInf(userLng, 0) || userLat < -90 || userLat > 90 || userLng < -180 || userLng > 180 {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid latitude or longitude coordinates"})
 		return
 	}
 
 	radiusKm := 25.0
 	if rStr := c.Query("radius"); rStr != "" {
-		if r, err := strconv.ParseFloat(rStr, 64); err == nil && r > 0 && r <= 100 {
+		if r, err := strconv.ParseFloat(rStr, 64); err == nil && !math.IsNaN(r) && !math.IsInf(r, 0) && r > 0 && r <= 100 {
 			radiusKm = r
 		}
 	}
@@ -214,7 +214,7 @@ func GetNearbyDriversRadar(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	var radarDrivers []RadarDriver
+	radarDrivers := make([]RadarDriver, 0)
 	source := "mongodb_geo"
 
 	// 1. Check Redis GEO first for active live online drivers
@@ -247,6 +247,7 @@ func GetNearbyDriversRadar(c *gin.Context) {
 				if err == nil {
 					var docs []models.Driver
 					_ = cursor.All(ctx, &docs)
+					_ = cursor.Close(ctx)
 					for _, d := range docs {
 						dist := driverDistMap[d.ID.Hex()]
 						eta := int(math.Round((dist / 30.0) * 60.0)) + 3
@@ -277,6 +278,10 @@ func GetNearbyDriversRadar(c *gin.Context) {
 							Status:          "online",
 						})
 					}
+					// Restore distance ascending sort since MongoDB $in returns arbitrary order
+					sort.Slice(radarDrivers, func(i, j int) bool {
+						return radarDrivers[i].DistanceKm < radarDrivers[j].DistanceKm
+					})
 				}
 			}
 		}
@@ -307,6 +312,7 @@ func GetNearbyDriversRadar(c *gin.Context) {
 		if err == nil {
 			var docs []models.Driver
 			_ = cursor.All(ctx, &docs)
+			_ = cursor.Close(ctx)
 
 			type distCandidate struct {
 				driver models.Driver
@@ -638,7 +644,7 @@ func UpdateDriverProfile(c *gin.Context) {
 		bson.M{"$set": updateDoc},
 	)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to update profile", "error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to update profile"})
 		return
 	}
 
@@ -685,6 +691,7 @@ func GetDriverWallet(c *gin.Context) {
 	var txs []models.WalletTransaction
 	if err == nil {
 		_ = cursor.All(ctx, &txs)
+		_ = cursor.Close(ctx)
 	}
 	if txs == nil {
 		txs = []models.WalletTransaction{}

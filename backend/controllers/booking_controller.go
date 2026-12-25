@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"mymate-backend/models"
 	"mymate-backend/services"
 	"mymate-backend/socket"
+	"mymate-backend/telemetry"
 	"mymate-backend/utils"
 
 	"github.com/gin-gonic/gin"
@@ -21,6 +23,24 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
+
+var validBookingStatuses = map[string]bool{
+	"pending":   true,
+	"accepted":  true,
+	"ongoing":   true,
+	"completed": true,
+	"cancelled": true,
+	"rejected":  true,
+}
+
+func isValidLatLng(p *models.LatLng) bool {
+	if p == nil {
+		return true
+	}
+	return !math.IsNaN(p.Lat) && !math.IsInf(p.Lat, 0) &&
+		!math.IsNaN(p.Lng) && !math.IsInf(p.Lng, 0) &&
+		p.Lat >= -90 && p.Lat <= 90 && p.Lng >= -180 && p.Lng <= 180
+}
 
 type CreateBookingInput struct {
 	DriverID          string         `json:"driverId" binding:"required"`
@@ -107,6 +127,10 @@ func CreateBooking(c *gin.Context) {
 	}
 	if strings.TrimSpace(input.PickupLocation) == "" || strings.TrimSpace(input.Purpose) == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "Pickup location and purpose are required"})
+		return
+	}
+	if !isValidLatLng(input.PickupCoordinates) || !isValidLatLng(input.DropCoordinates) {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid pickup or drop coordinates"})
 		return
 	}
 
@@ -234,13 +258,19 @@ func CreateBooking(c *gin.Context) {
 		}
 	}
 
+	rollbackPromo := func() {
+		if appliedPromoID != nil {
+			rvCtx, rvCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, _ = config.DB.Collection("promocodes").UpdateOne(rvCtx, bson.M{"_id": *appliedPromoID}, bson.M{"$inc": bson.M{"usedCount": -1}})
+			rvCancel()
+		}
+	}
+
 	var orgOID *bson.ObjectID
 	if strings.TrimSpace(input.OrganizationID) != "" {
 		parsedOrg, oErr := bson.ObjectIDFromHex(strings.TrimSpace(input.OrganizationID))
 		if oErr != nil {
-			if appliedPromoID != nil {
-				_, _ = config.DB.Collection("promocodes").UpdateOne(ctx, bson.M{"_id": *appliedPromoID}, bson.M{"$inc": bson.M{"usedCount": -1}})
-			}
+			rollbackPromo()
 			c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid organizationId"})
 			return
 		}
@@ -253,16 +283,12 @@ func CreateBooking(c *gin.Context) {
 			},
 		}).Decode(&org)
 		if err != nil {
-			if appliedPromoID != nil {
-				_, _ = config.DB.Collection("promocodes").UpdateOne(ctx, bson.M{"_id": *appliedPromoID}, bson.M{"$inc": bson.M{"usedCount": -1}})
-			}
+			rollbackPromo()
 			c.JSON(http.StatusForbidden, gin.H{"message": "You are not a member of that organization"})
 			return
 		}
 		if org.MonthlyBudget > 0 && org.CurrentMonthSpend+totalAmount > org.MonthlyBudget {
-			if appliedPromoID != nil {
-				_, _ = config.DB.Collection("promocodes").UpdateOne(ctx, bson.M{"_id": *appliedPromoID}, bson.M{"$inc": bson.M{"usedCount": -1}})
-			}
+			rollbackPromo()
 			c.JSON(http.StatusBadRequest, gin.H{"message": "Booking exceeds your organization's remaining monthly budget"})
 			return
 		}
@@ -315,7 +341,9 @@ func CreateBooking(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"message": "recurringEndDate must be on or after startDate"})
 			return
 		}
-		groupID := fmt.Sprintf("REC-%d", time.Now().UnixMilli())
+		randSuffix := make([]byte, 4)
+		_, _ = rand.Read(randSuffix)
+		groupID := fmt.Sprintf("REC-%d-%s", time.Now().UnixMilli(), hex.EncodeToString(randSuffix))
 		currentStart := start
 		var currentEnd *time.Time
 		if end != nil {
@@ -354,36 +382,68 @@ func CreateBooking(c *gin.Context) {
 		}
 
 		if len(createdBookings) == 0 {
-			if appliedPromoID != nil {
-				_, _ = config.DB.Collection("promocodes").UpdateOne(ctx, bson.M{"_id": *appliedPromoID}, bson.M{"$inc": bson.M{"usedCount": -1}})
-			}
+			rollbackPromo()
 			c.JSON(http.StatusBadRequest, gin.H{"message": "No bookings could be generated for the selected recurring schedule"})
-			return
-		}
-
-		var docs []interface{}
-		for _, b := range createdBookings {
-			docs = append(docs, b)
-		}
-		if _, err := config.DB.Collection("bookings").InsertMany(ctx, docs); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to create recurring bookings"})
 			return
 		}
 	} else {
 		baseBooking.ID = bson.NewObjectID()
-		if _, err := config.DB.Collection("bookings").InsertOne(ctx, baseBooking); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to create booking"})
-			return
-		}
 		createdBookings = []models.Booking{baseBooking}
 	}
 
-	if orgOID != nil {
-		addedSpend := totalAmount * float64(len(createdBookings))
-		_, _ = config.DB.Collection("organizations").UpdateOne(ctx,
-			bson.M{"_id": *orgOID},
+	// Atomically reserve organization monthly budget before inserting bookings
+	addedSpend := totalAmount * float64(len(createdBookings))
+	if orgOID != nil && addedSpend > 0 {
+		budgetRes, bErr := config.DB.Collection("organizations").UpdateOne(ctx,
+			bson.M{
+				"_id": *orgOID,
+				"$or": bson.A{
+					bson.M{"monthlyBudget": bson.M{"$lte": 0}},
+					bson.M{"monthlyBudget": nil},
+					bson.M{"$expr": bson.M{"$lte": bson.A{
+						bson.M{"$add": bson.A{"$currentMonthSpend", addedSpend}},
+						"$monthlyBudget",
+					}}},
+				},
+			},
 			bson.M{"$inc": bson.M{"currentMonthSpend": addedSpend}, "$set": bson.M{"updatedAt": now}},
 		)
+		if bErr != nil || budgetRes.MatchedCount == 0 {
+			rollbackPromo()
+			c.JSON(http.StatusBadRequest, gin.H{"message": "Booking exceeds your organization's remaining monthly budget"})
+			return
+		}
+	}
+
+	rollbackBudget := func() {
+		if orgOID != nil && addedSpend > 0 {
+			rvCtx, rvCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, _ = config.DB.Collection("organizations").UpdateOne(rvCtx,
+				bson.M{"_id": *orgOID},
+				bson.M{"$inc": bson.M{"currentMonthSpend": -addedSpend}},
+			)
+			rvCancel()
+		}
+	}
+
+	if len(createdBookings) > 1 {
+		docs := make([]interface{}, len(createdBookings))
+		for i, b := range createdBookings {
+			docs[i] = b
+		}
+		if _, err := config.DB.Collection("bookings").InsertMany(ctx, docs); err != nil {
+			rollbackBudget()
+			rollbackPromo()
+			c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to create recurring bookings"})
+			return
+		}
+	} else {
+		if _, err := config.DB.Collection("bookings").InsertOne(ctx, createdBookings[0]); err != nil {
+			rollbackBudget()
+			rollbackPromo()
+			c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to create booking"})
+			return
+		}
 	}
 
 	// Track offer count for real acceptance-rate calculation
@@ -570,7 +630,6 @@ func GetDriverBookings(c *gin.Context) {
 						}
 					}
 					for i := range bookings {
-						bookings[i].StartOTP = "" // Hide start OTP from driver list responses
 						if summary, ok := userMap[bookings[i].User]; ok {
 							bookings[i].UserObj = summary
 						}
@@ -579,6 +638,14 @@ func GetDriverBookings(c *gin.Context) {
 				userCursor.Close(ctx)
 			}
 		}
+	}
+
+	// Always hide passenger Start OTP from driver list responses, even if user lookup failed
+	for i := range bookings {
+		bookings[i].StartOTP = ""
+	}
+	if bookings == nil {
+		bookings = []models.Booking{}
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -764,6 +831,10 @@ func UpdateBookingStatus(c *gin.Context) {
 
 	// State machine validation based on user role and current status
 	newStatus := strings.ToLower(strings.TrimSpace(body.Status))
+	if !validBookingStatuses[newStatus] {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid booking status"})
+		return
+	}
 	currentStatus := booking.Status
 
 	validTransition := false
@@ -814,16 +885,17 @@ func UpdateBookingStatus(c *gin.Context) {
 	}
 
 	// Refund paid bookings cancelled prior to completion into customer wallet
+	originalPaymentStatus := booking.PaymentStatus
 	refundedWallet := false
-	if (newStatus == "cancelled" || newStatus == "rejected") && booking.PaymentStatus == "paid" && currentStatus != "completed" && currentStatus != "ongoing" {
+	if (newStatus == "cancelled" || newStatus == "rejected") && originalPaymentStatus == "paid" && currentStatus != "completed" && currentStatus != "ongoing" {
 		setFields["paymentStatus"] = "refunded"
 		booking.PaymentStatus = "refunded"
 		refundedWallet = true
 	}
 
-	// Atomic Compare-And-Swap (CAS) update to eliminate TOCTOU state race conditions
+	// Atomic Compare-And-Swap (CAS) update on both status and paymentStatus to eliminate TOCTOU races with payment flows
 	res, err := config.DB.Collection("bookings").UpdateOne(ctx,
-		bson.M{"_id": booking.ID, "status": currentStatus},
+		bson.M{"_id": booking.ID, "status": currentStatus, "paymentStatus": originalPaymentStatus},
 		bson.M{"$set": setFields},
 	)
 	if err != nil {
@@ -831,28 +903,32 @@ func UpdateBookingStatus(c *gin.Context) {
 		return
 	}
 	if res.MatchedCount == 0 {
-		c.JSON(http.StatusConflict, gin.H{"message": "Booking status was updated concurrently. Please refresh."})
+		c.JSON(http.StatusConflict, gin.H{"message": "Booking status or payment state was updated concurrently. Please refresh."})
 		return
 	}
 
 	// Side effects after CAS transition
 	if refundedWallet && booking.TotalAmount > 0 {
-		_, _ = config.DB.Collection("users").UpdateOne(ctx,
+		uRes, uErr := config.DB.Collection("users").UpdateOne(ctx,
 			bson.M{"_id": booking.User},
 			bson.M{"$inc": bson.M{"walletBalance": booking.TotalAmount}, "$set": bson.M{"updatedAt": now}},
 		)
-		_, _ = config.DB.Collection("wallet_transactions").InsertOne(ctx, models.WalletTransaction{
-			ID:          bson.NewObjectID(),
-			Owner:       booking.User,
-			OwnerModel:  "User",
-			Type:        "credit",
-			Amount:      booking.TotalAmount,
-			Description: fmt.Sprintf("Automatic wallet refund for %s booking %s", newStatus, booking.ID.Hex()),
-			Booking:     &booking.ID,
-			Status:      "completed",
-			CreatedAt:   now,
-			UpdatedAt:   now,
-		})
+		if uErr != nil || uRes.MatchedCount == 0 {
+			telemetry.LogError("CRITICAL: auto-refund wallet credit failed after booking cancellation", uErr, "bookingId", booking.ID.Hex(), "amount", booking.TotalAmount)
+		} else {
+			_, _ = config.DB.Collection("wallet_transactions").InsertOne(ctx, models.WalletTransaction{
+				ID:          bson.NewObjectID(),
+				Owner:       booking.User,
+				OwnerModel:  "User",
+				Type:        "credit",
+				Amount:      booking.TotalAmount,
+				Description: fmt.Sprintf("Automatic wallet refund for %s booking %s", newStatus, booking.ID.Hex()),
+				Booking:     &booking.ID,
+				Status:      "completed",
+				CreatedAt:   now,
+				UpdatedAt:   now,
+			})
+		}
 	}
 
 	if booking.OrganizationID != nil && (newStatus == "cancelled" || newStatus == "rejected") && booking.TotalAmount > 0 {

@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"crypto/subtle"
 	"net/http"
 	"strings"
 	"time"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 type RegisterInput struct {
@@ -96,6 +99,10 @@ func UserRegister(c *gin.Context) {
 
 	_, err = config.DB.Collection("users").InsertOne(ctx, user)
 	if err != nil {
+		if mongo.IsDuplicateKeyError(err) {
+			c.JSON(http.StatusConflict, gin.H{"message": "Email already registered"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to create user"})
 		return
 	}
@@ -258,6 +265,10 @@ func DriverRegister(c *gin.Context) {
 
 	_, err = config.DB.Collection("drivers").InsertOne(ctx, driver)
 	if err != nil {
+		if mongo.IsDuplicateKeyError(err) {
+			c.JSON(http.StatusConflict, gin.H{"message": "Email already registered"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to create driver account"})
 		return
 	}
@@ -420,6 +431,10 @@ func CompleteDriverProfile(c *gin.Context) {
 
 	_, err := config.DB.Collection("drivers").UpdateOne(ctx, bson.D{{Key: "_id", Value: driver.ID}}, update)
 	if err != nil {
+		if mongo.IsDuplicateKeyError(err) {
+			c.JSON(http.StatusConflict, gin.H{"message": "This driving license number is already registered with another account"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to update driver profile"})
 		return
 	}
@@ -460,16 +475,22 @@ func AdminLogin(c *gin.Context) {
 		return
 	}
 
-	// If secondary admin security code is configured, strictly enforce it
-	if config.AppConfig.AdminCode != "" && input.AdminCode != config.AppConfig.AdminCode {
-		c.JSON(http.StatusUnauthorized, gin.H{"message": "Invalid administrator security code"})
-		return
+	// If secondary admin security code is configured, strictly enforce it using constant-time comparison
+	if config.AppConfig != nil && config.AppConfig.AdminCode != "" {
+		if subtle.ConstantTimeCompare([]byte(input.AdminCode), []byte(config.AppConfig.AdminCode)) != 1 {
+			c.JSON(http.StatusUnauthorized, gin.H{"message": "Invalid administrator security code"})
+			return
+		}
 	}
 
 	now := time.Now()
 	_, _ = config.DB.Collection("admins").UpdateOne(ctx, bson.D{{Key: "_id", Value: admin.ID}}, bson.D{{Key: "$set", Value: bson.D{{Key: "lastLoginAt", Value: now}}}})
 
-	token, _ := utils.GenerateToken(admin.ID, "admin", admin.TokenVersion)
+	token, tokErr := utils.GenerateToken(admin.ID, "admin", admin.TokenVersion)
+	if tokErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to generate session token"})
+		return
+	}
 	utils.SetTokenCookie(c, token)
 
 	c.JSON(http.StatusOK, gin.H{"role": "admin", "admin": admin})
@@ -548,10 +569,6 @@ func ResetPassword(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid role"})
 		return
 	}
-	if input.Role != "user" && input.Role != "driver" {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid role"})
-		return
-	}
 	hashedToken := models.HashToken(input.Token)
 	collection := "users"
 	if input.Role == "driver" {
@@ -590,14 +607,24 @@ func ResetPassword(c *gin.Context) {
 		ID           bson.ObjectID `bson:"_id"`
 		TokenVersion int           `bson:"tokenVersion"`
 	}
-	res := config.DB.Collection(collection).FindOneAndUpdate(ctx, filter, update)
+	// ReturnDocument After so the newly issued token matches the incremented tokenVersion
+	res := config.DB.Collection(collection).FindOneAndUpdate(ctx, filter, update,
+		options.FindOneAndUpdate().SetReturnDocument(options.After),
+	)
 	if res.Err() != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid or expired reset token"})
 		return
 	}
-	_ = res.Decode(&updatedDoc)
+	if err := res.Decode(&updatedDoc); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to finalize password reset"})
+		return
+	}
 
-	newToken, _ := utils.GenerateToken(updatedDoc.ID, input.Role, updatedDoc.TokenVersion)
+	newToken, tokErr := utils.GenerateToken(updatedDoc.ID, input.Role, updatedDoc.TokenVersion)
+	if tokErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to generate session token"})
+		return
+	}
 	utils.SetTokenCookie(c, newToken)
 
 	c.JSON(http.StatusOK, gin.H{"role": input.Role})
@@ -611,10 +638,6 @@ func VerifyEmail(c *gin.Context) {
 		return
 	}
 
-	if input.Role != "user" && input.Role != "driver" {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid role"})
-		return
-	}
 	if input.Role != "user" && input.Role != "driver" {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid role"})
 		return

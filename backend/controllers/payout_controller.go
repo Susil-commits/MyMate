@@ -69,8 +69,8 @@ func RequestDriverPayout(c *gin.Context) {
 		return
 	}
 
-	if input.Amount < 100 {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "Minimum payout withdrawal amount is ₹100.00"})
+	if math.IsNaN(input.Amount) || math.IsInf(input.Amount, 0) || input.Amount < 100 || input.Amount > 1000000 {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Payout withdrawal amount must be between ₹100.00 and ₹1,000,000.00"})
 		return
 	}
 
@@ -178,10 +178,12 @@ func RequestDriverPayout(c *gin.Context) {
 	insertRes, err := config.GetCollection("payouts").InsertOne(ctx, payout)
 	if err != nil {
 		telemetry.LogError("Failed to record payout request", err)
-		_, _ = config.DB.Collection("drivers").UpdateOne(ctx,
+		rvCtx, rvCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _ = config.DB.Collection("drivers").UpdateOne(rvCtx,
 			bson.M{"_id": driver.ID},
 			bson.M{"$inc": bson.M{"walletBalance": amount}, "$set": bson.M{"updatedAt": time.Now().UTC()}},
 		)
+		rvCancel()
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to record payout request. Wallet balance has been restored."})
 		return
 	}
@@ -376,13 +378,23 @@ func AdminUpdatePayoutStatus(c *gin.Context) {
 	}
 
 	if newStatus == "rejected" {
-		_, _ = config.DB.Collection("drivers").UpdateOne(ctx,
+		drvRes, drvErr := config.DB.Collection("drivers").UpdateOne(ctx,
 			bson.M{"_id": payout.DriverID},
 			bson.M{
 				"$inc": bson.M{"walletBalance": payout.Amount},
 				"$set": bson.M{"updatedAt": now},
 			},
 		)
+		if drvErr != nil || drvRes.MatchedCount == 0 {
+			rvCtx, rvCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, _ = config.GetCollection("payouts").UpdateOne(rvCtx,
+				bson.M{"_id": payoutOID},
+				bson.M{"$set": bson.M{"status": payout.Status, "updatedAt": time.Now().UTC()}},
+			)
+			rvCancel()
+			c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to refund driver wallet; payout status reverted"})
+			return
+		}
 
 		refundTx := models.WalletTransaction{
 			ID:          bson.NewObjectID(),

@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 
 	"mymate-backend/config"
 	"mymate-backend/models"
@@ -37,14 +38,14 @@ func GetPromoCodes(c *gin.Context) {
 
 	cursor, err := config.GetCollection("promocodes").Find(ctx, filter)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"message": "Server Error", "error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to retrieve promo codes"})
 		return
 	}
 	defer cursor.Close(ctx)
 
 	var promos []models.PromoCode
 	if err := cursor.All(ctx, &promos); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"message": "Server Error", "error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to decode promo codes"})
 		return
 	}
 	if promos == nil {
@@ -132,7 +133,11 @@ func CreatePromoCode(c *gin.Context) {
 
 	_, err := config.GetCollection("promocodes").InsertOne(ctx, promo)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"message": "Server Error", "error": err.Error()})
+		if mongo.IsDuplicateKeyError(err) {
+			c.JSON(http.StatusConflict, gin.H{"message": "Promo code already exists"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to create promo code"})
 		return
 	}
 

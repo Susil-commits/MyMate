@@ -15,6 +15,7 @@ import (
 	"mymate-backend/config"
 	"mymate-backend/models"
 	"mymate-backend/socket"
+	"mymate-backend/utils"
 )
 
 type getOrCreateConvReq struct {
@@ -438,14 +439,14 @@ func SendMessage(c *gin.Context) {
 
 	_, err = config.GetCollection("messages").InsertOne(ctx, msg)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to send message", "error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to send message"})
 		return
 	}
 
-	// Update preview on conversation
+	// Update preview on conversation (UTF-8 rune-safe truncation)
 	preview := cleanText
-	if len(preview) > 100 {
-		preview = preview[:97] + "..."
+	if len([]rune(preview)) > 100 {
+		preview = utils.TruncateRunes(preview, 97) + "..."
 	}
 	_, _ = config.GetCollection("conversations").UpdateOne(ctx,
 		bson.M{"_id": convOID},
@@ -468,10 +469,7 @@ func SendMessage(c *gin.Context) {
 		recipientModel = "User"
 	}
 
-	previewShort := cleanText
-	if len(previewShort) > 80 {
-		previewShort = previewShort[:80]
-	}
+	previewShort := utils.TruncateRunes(cleanText, 80)
 
 	notif := models.Notification{
 		ID:        bson.NewObjectID(),

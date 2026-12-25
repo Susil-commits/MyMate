@@ -116,10 +116,11 @@ func CreateWalletOrder(c *gin.Context) {
 	}
 
 	amountPaise := int64(math.Round(req.Amount * 100))
-	if amountPaise < 1000 {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "Minimum wallet recharge amount is ₹10"})
+	if math.IsNaN(req.Amount) || math.IsInf(req.Amount, 0) || amountPaise < 1000 || amountPaise > 10000000 {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Wallet recharge amount must be between ₹10 and ₹100,000"})
 		return
 	}
+	normalizedAmount := float64(amountPaise) / 100.0
 
 	payload := map[string]interface{}{
 		"amount":   amountPaise,
@@ -129,15 +130,14 @@ func CreateWalletOrder(c *gin.Context) {
 
 	respBytes, statusCode, err := callRazorpayAPI("POST", "/orders", payload)
 	if err != nil || statusCode >= 400 {
-		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to create order", "error": string(respBytes)})
+		c.JSON(http.StatusBadGateway, gin.H{"message": "Failed to create order"})
 		return
 	}
 
 	var rzpOrder struct {
 		ID string `json:"id"`
 	}
-	_ = json.Unmarshal(respBytes, &rzpOrder)
-	if rzpOrder.ID == "" {
+	if err := json.Unmarshal(respBytes, &rzpOrder); err != nil || rzpOrder.ID == "" {
 		c.JSON(http.StatusBadGateway, gin.H{"message": "Payment gateway returned an empty order ID"})
 		return
 	}
@@ -152,7 +152,7 @@ func CreateWalletOrder(c *gin.Context) {
 		"_id":             paymentID,
 		"user":            userOID,
 		"ownerModel":      ownerModel,
-		"amount":          req.Amount,
+		"amount":          normalizedAmount,
 		"currency":        "inr",
 		"razorpayOrderId": rzpOrder.ID,
 		"type":            "wallet_topup",
@@ -227,6 +227,7 @@ func VerifyWalletPayment(c *gin.Context) {
 		bson.M{
 			"razorpayOrderId": req.RazorpayOrderID,
 			"user":            userOID,
+			"type":            "wallet_topup",
 			"status":          "pending",
 		},
 		bson.M{
@@ -248,21 +249,23 @@ func VerifyWalletPayment(c *gin.Context) {
 
 	// Use the verified amount stored securely on the server (NOT client-submitted amount)
 	creditAmount := verifiedOrder.Amount
-	if creditAmount <= 0 {
+	if creditAmount <= 0 || math.IsNaN(creditAmount) || math.IsInf(creditAmount, 0) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid verified recharge amount on order"})
 		return
 	}
 
-	_, err = config.GetCollection(collName).UpdateOne(ctx,
+	updRes, err := config.GetCollection(collName).UpdateOne(ctx,
 		bson.M{"_id": userOID},
 		bson.M{"$inc": bson.M{"walletBalance": creditAmount}},
 	)
-	if err != nil {
+	if err != nil || updRes.MatchedCount == 0 {
 		// Revert pending status so webhook/retry isn't blocked if balance update failed
-		_, _ = config.GetCollection("payments").UpdateOne(ctx,
+		rvCtx, rvCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _ = config.GetCollection("payments").UpdateOne(rvCtx,
 			bson.M{"_id": verifiedOrder.ID},
 			bson.M{"$set": bson.M{"status": "pending", "updatedAt": time.Now()}},
 		)
+		rvCancel()
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to update wallet balance"})
 		return
 	}

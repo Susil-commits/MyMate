@@ -15,8 +15,10 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"mymate-backend/config"
+	"mymate-backend/middleware"
 	"mymate-backend/models"
 	"mymate-backend/socket"
+	"mymate-backend/utils"
 )
 
 type createReviewReq struct {
@@ -64,6 +66,8 @@ func recalculateDriverRating(ctx context.Context, driverOID bson.ObjectID) {
 		bson.M{"_id": driverOID},
 		bson.M{"$set": bson.M{"averageRating": avg, "totalReviews": count, "updatedAt": time.Now()}},
 	)
+	middleware.ClearCachePrefix("drivers")
+	middleware.ClearCachePrefix("stats")
 }
 
 // POST /api/v1/reviews
@@ -126,14 +130,18 @@ func CreateReview(c *gin.Context) {
 		Driver:    driverOID,
 		Booking:   bookingOID,
 		Rating:    req.Rating,
-		Comment:   req.Comment,
+		Comment:   utils.TruncateRunes(strings.TrimSpace(req.Comment), 2000),
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
 
 	_, err = config.GetCollection("reviews").InsertOne(ctx, review)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to create review", "error": err.Error()})
+		if mongo.IsDuplicateKeyError(err) {
+			c.JSON(http.StatusConflict, gin.H{"message": "You have already reviewed this booking"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to create review"})
 		return
 	}
 
@@ -326,7 +334,7 @@ func UpdateReview(c *gin.Context) {
 		updateFields["rating"] = *req.Rating
 	}
 	if req.Comment != nil {
-		cleanComment := strings.TrimSpace(*req.Comment)
+		cleanComment := utils.TruncateRunes(strings.TrimSpace(*req.Comment), 2000)
 		review.Comment = cleanComment
 		updateFields["comment"] = cleanComment
 	}
@@ -366,8 +374,10 @@ func DeleteReview(c *gin.Context) {
 		return
 	}
 
-	_, _ = config.GetCollection("reviews").DeleteOne(ctx, bson.M{"_id": reviewOID})
-	recalculateDriverRating(ctx, review.Driver)
+	delRes, delErr := config.GetCollection("reviews").DeleteOne(ctx, bson.M{"_id": reviewOID})
+	if delErr == nil && delRes.DeletedCount > 0 {
+		recalculateDriverRating(ctx, review.Driver)
+	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Review deleted"})
 }
