@@ -70,13 +70,18 @@ func cleanStaleBookings() {
 	if err != nil || !acquired {
 		return
 	}
-	defer config.ReleaseLock(context.Background(), "lock:cron:stale_bookings", lockOwner)
+	defer func() {
+		relCtx, relCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer relCancel()
+		config.ReleaseLock(relCtx, "lock:cron:stale_bookings", lockOwner)
+	}()
 
 	twentyFourHoursAgo := time.Now().Add(-24 * time.Hour)
 
-	// Cancel pending bookings created >24h ago whose scheduled start date has already passed (or is >24h stale)
+	// Cancel unpaid pending bookings created >24h ago whose scheduled start date has already passed
 	filter := bson.D{
 		{Key: "status", Value: "pending"},
+		{Key: "paymentStatus", Value: bson.D{{Key: "$ne", Value: "paid"}}},
 		{Key: "createdAt", Value: bson.D{{Key: "$lt", Value: twentyFourHoursAgo}}},
 		{Key: "startDate", Value: bson.D{{Key: "$lt", Value: time.Now()}}},
 	}

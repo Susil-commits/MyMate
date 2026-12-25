@@ -77,8 +77,8 @@ func VerifyToken(tokenString string) (*JWTClaims, error) {
 	}
 
 	if claims, ok := token.Claims.(*JWTClaims); ok && token.Valid {
-		if claims.Purpose == "2fa_challenge" {
-			return nil, errors.New("2FA verification required")
+		if claims.Purpose != "" && claims.Purpose != "auth" {
+			return nil, errors.New("invalid token purpose")
 		}
 		return claims, nil
 	}

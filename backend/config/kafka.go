@@ -24,11 +24,13 @@ const (
 )
 
 var (
+	kafkaWriterMu  sync.RWMutex
 	kafkaWriter    *kafka.Writer
 	kafkaReaders   []*kafka.Reader
 	kafkaReadersMu sync.Mutex
 	kafkaCancel    context.CancelFunc
 	kafkaActive    bool
+	kafkaPubSem    = make(chan struct{}, 64)
 )
 
 func InitKafka() {
@@ -88,10 +90,11 @@ func InitKafka() {
 		}
 	}
 
+	kafkaWriterMu.Lock()
 	kafkaWriter = &kafka.Writer{
-		Addr:         kafka.TCP(cfg.KafkaBrokers...),
-		Balancer:     &kafka.LeastBytes{},
-		Transport:    &kafka.Transport{
+		Addr:     kafka.TCP(cfg.KafkaBrokers...),
+		Balancer: &kafka.LeastBytes{},
+		Transport: &kafka.Transport{
 			Dial: dialer.DialFunc,
 			TLS:  tlsConfig,
 			SASL: dialer.SASLMechanism,
@@ -99,8 +102,8 @@ func InitKafka() {
 		BatchTimeout: 10 * time.Millisecond,
 		Async:        true,
 	}
-
 	kafkaActive = true
+	kafkaWriterMu.Unlock()
 	log.Printf("[Kafka] Producer initialized for brokers: %v", cfg.KafkaBrokers)
 
 	// Initialize Kafka Consumer Group Reader for asynchronous domain events
@@ -139,12 +142,25 @@ func StartKafkaConsumer(dialer *kafka.Dialer) {
 
 			log.Printf("[Kafka Consumer] Listening on topic: %s (Group: %s)", t, cfg.KafkaGroupID)
 
+			backoff := 500 * time.Millisecond
 			for {
 				msg, err := reader.ReadMessage(ctx)
 				if err != nil {
-					// Reader closed or context cancelled
-					break
+					if ctx.Err() != nil {
+						break
+					}
+					log.Printf("[Kafka Consumer Warning] Topic %s read error: %v (retrying in %v)", t, err, backoff)
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(backoff):
+					}
+					if backoff < 10*time.Second {
+						backoff *= 2
+					}
+					continue
 				}
+				backoff = 500 * time.Millisecond
 
 				// Asynchronous event processing
 				log.Printf("[Kafka Consumer Event Received] Topic: %s | Partition: %d | Offset: %d | Key: %s",
@@ -155,7 +171,11 @@ func StartKafkaConsumer(dialer *kafka.Dialer) {
 }
 
 func PublishKafkaEvent(topic, key string, payload interface{}) {
-	if !kafkaActive || kafkaWriter == nil {
+	kafkaWriterMu.RLock()
+	active := kafkaActive
+	writer := kafkaWriter
+	kafkaWriterMu.RUnlock()
+	if !active || writer == nil {
 		return
 	}
 
@@ -165,22 +185,28 @@ func PublishKafkaEvent(topic, key string, payload interface{}) {
 		return
 	}
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+	select {
+	case kafkaPubSem <- struct{}{}:
+		go func() {
+			defer func() { <-kafkaPubSem }()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
 
-		err := kafkaWriter.WriteMessages(ctx, kafka.Message{
-			Topic: topic,
-			Key:   []byte(key),
-			Value: bytes,
-			Time:  time.Now(),
-		})
-		if err != nil {
-			log.Printf("[Kafka Warning] Failed to publish event to %s: %v", topic, err)
-		} else {
-			log.Printf("[Kafka Event Published] Topic: %s | Key: %s", topic, key)
-		}
-	}()
+			err := writer.WriteMessages(ctx, kafka.Message{
+				Topic: topic,
+				Key:   []byte(key),
+				Value: bytes,
+				Time:  time.Now(),
+			})
+			if err != nil {
+				log.Printf("[Kafka Warning] Failed to publish event to %s: %v", topic, err)
+			} else {
+				log.Printf("[Kafka Event Published] Topic: %s | Key: %s", topic, key)
+			}
+		}()
+	default:
+		log.Printf("[Kafka Warning] Publisher backpressure drop for topic %s (key: %s)", topic, key)
+	}
 }
 
 func PublishKafkaMessage(topic, key string, payload interface{}) error {
@@ -189,6 +215,8 @@ func PublishKafkaMessage(topic, key string, payload interface{}) error {
 }
 
 func IsKafkaConnected() bool {
+	kafkaWriterMu.RLock()
+	defer kafkaWriterMu.RUnlock()
 	return kafkaActive && kafkaWriter != nil
 }
 
@@ -206,9 +234,12 @@ func StopKafka() {
 	kafkaReaders = nil
 	kafkaReadersMu.Unlock()
 
-	if kafkaWriter != nil {
-		_ = kafkaWriter.Close()
-		kafkaWriter = nil
-	}
+	kafkaWriterMu.Lock()
+	w := kafkaWriter
+	kafkaWriter = nil
 	kafkaActive = false
+	kafkaWriterMu.Unlock()
+	if w != nil {
+		_ = w.Close()
+	}
 }

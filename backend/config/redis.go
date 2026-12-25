@@ -32,6 +32,7 @@ func ConnectRedis(redisURL string, disabled bool) *redis.Client {
 	defer cancel()
 
 	if err := client.Ping(ctx).Err(); err != nil {
+		_ = client.Close()
 		log.Printf("[Redis] Connection warning: %v. Running in-memory/fallback mode.", err)
 		return nil
 	}

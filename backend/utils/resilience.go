@@ -104,12 +104,13 @@ const (
 
 // CircuitBreaker protects downstream services from cascading failure.
 type CircuitBreaker struct {
-	mu           sync.Mutex
-	maxFailures  int
-	resetTimeout time.Duration
-	failures     int
-	lastFailure  time.Time
-	state        CircuitState
+	mu               sync.Mutex
+	maxFailures      int
+	resetTimeout     time.Duration
+	failures         int
+	lastFailure      time.Time
+	state            CircuitState
+	halfOpenInFlight bool
 }
 
 // NewCircuitBreaker creates a circuit breaker instance.
@@ -141,25 +142,37 @@ func (cb *CircuitBreaker) State() CircuitState {
 // Execute runs the operation through the circuit breaker.
 func (cb *CircuitBreaker) Execute(op func() error) error {
 	cb.mu.Lock()
-	if cb.state == StateOpen {
+	switch cb.state {
+	case StateOpen:
 		if time.Since(cb.lastFailure) > cb.resetTimeout {
 			cb.state = StateHalfOpen
+			cb.halfOpenInFlight = true
 		} else {
 			cb.mu.Unlock()
 			return ErrCircuitOpen
 		}
+	case StateHalfOpen:
+		if cb.halfOpenInFlight {
+			cb.mu.Unlock()
+			return ErrCircuitOpen
+		}
+		cb.halfOpenInFlight = true
 	}
+	wasHalfOpen := cb.state == StateHalfOpen
 	cb.mu.Unlock()
 
 	err := op()
 
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
+	if wasHalfOpen {
+		cb.halfOpenInFlight = false
+	}
 
 	if err != nil {
 		cb.failures++
 		cb.lastFailure = time.Now()
-		if cb.failures >= cb.maxFailures || cb.state == StateHalfOpen {
+		if cb.failures >= cb.maxFailures || wasHalfOpen {
 			cb.state = StateOpen
 		}
 		return err

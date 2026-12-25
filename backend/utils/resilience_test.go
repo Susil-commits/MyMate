@@ -96,3 +96,39 @@ func TestCircuitBreaker_StateTransitions(t *testing.T) {
 		t.Fatalf("expected closed after successful probe, got %s", cb.State())
 	}
 }
+
+func TestCircuitBreaker_HalfOpenSingleProbe(t *testing.T) {
+	cb := NewCircuitBreaker(1, 30*time.Millisecond)
+	_ = cb.Execute(func() error { return errors.New("boom") })
+	if cb.State() != StateOpen {
+		t.Fatalf("expected open state, got %s", cb.State())
+	}
+
+	time.Sleep(40 * time.Millisecond)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+
+	go func() {
+		done <- cb.Execute(func() error {
+			close(started)
+			<-release
+			return nil
+		})
+	}()
+
+	<-started
+	// Second concurrent caller during half-open probe must be rejected immediately
+	if err := cb.Execute(func() error { return nil }); !errors.Is(err, ErrCircuitOpen) {
+		t.Fatalf("expected ErrCircuitOpen for concurrent probe in half-open, got %v", err)
+	}
+
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("expected probe to succeed, got %v", err)
+	}
+	if cb.State() != StateClosed {
+		t.Fatalf("expected closed after probe success, got %s", cb.State())
+	}
+}

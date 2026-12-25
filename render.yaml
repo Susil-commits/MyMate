@@ -48,3 +48,5 @@ services:
         sync: false
       - key: KAFKA_ENABLED
         value: "false"
+      - key: METRICS_TOKEN
+        sync: false

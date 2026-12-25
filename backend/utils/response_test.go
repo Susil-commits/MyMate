@@ -85,3 +85,24 @@ func TestParseIntDefault(t *testing.T) {
 		t.Errorf("Expected default 5, got %d", v)
 	}
 }
+
+func TestBuildPagination_ZeroLimitSafe(t *testing.T) {
+	p := utils.BuildPagination(10, 0, 0)
+	if p.Limit != 1 || p.Page != 1 || p.TotalPages != 10 {
+		t.Fatalf("unexpected pagination for zero limit/page: %+v", p)
+	}
+}
+
+func TestTruncateRunes_UTF8Safe(t *testing.T) {
+	s := "नमस्ते ₹500 🚗"
+	got := utils.TruncateRunes(s, 8)
+	if got != "नमस्ते ₹" {
+		t.Fatalf("expected UTF-8 safe truncation %q, got %q", "नमस्ते ₹", got)
+	}
+	if utils.TruncateRunes("hi", 10) != "hi" {
+		t.Fatal("expected short string unchanged")
+	}
+	if utils.TruncateRunes(s, 0) != "" {
+		t.Fatal("expected empty string for maxRunes <= 0")
+	}
+}

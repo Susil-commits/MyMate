@@ -15,6 +15,12 @@ type Pagination struct {
 }
 
 func BuildPagination(total int64, page, limit int) Pagination {
+	if limit <= 0 {
+		limit = 1
+	}
+	if page <= 0 {
+		page = 1
+	}
 	totalPages := int(math.Ceil(float64(total) / float64(limit)))
 	if totalPages < 1 {
 		totalPages = 1
@@ -28,6 +34,18 @@ func BuildPagination(total int64, page, limit int) Pagination {
 		HasNextPage: page < totalPages,
 		HasPrevPage: page > 1,
 	}
+}
+
+// TruncateRunes truncates s to at most maxRunes Unicode code points without breaking multi-byte UTF-8 characters.
+func TruncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
 }
 
 func ClampLimit(raw string, defaultVal, maxVal int) int {

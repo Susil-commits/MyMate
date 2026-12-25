@@ -13,6 +13,9 @@ import (
 	"time"
 )
 
+// emailSem bounds concurrent outbound SMTP goroutines under traffic spikes.
+var emailSem = make(chan struct{}, 10)
+
 func sanitizeHeaderVal(v string) string {
 	v = strings.ReplaceAll(v, "\r", "")
 	v = strings.ReplaceAll(v, "\n", "")
@@ -57,9 +60,11 @@ func SendEmail(payload EmailPayload) error {
 	addr := net.JoinHostPort(cfg.SMTPHost, strconv.Itoa(cfg.SMTPPort))
 	auth := smtp.PlainAuth("", cfg.SMTPUser, cfg.SMTPPass, cfg.SMTPHost)
 
-	// Attempt connection with TLS or STARTTLS with strict timeout
+	// Attempt connection with TLS or STARTTLS with strict timeout & bounded concurrency
 	go func() {
+		emailSem <- struct{}{}
 		defer func() {
+			<-emailSem
 			if r := recover(); r != nil {
 				log.Printf("[Email Error] Panic sending email: %v", r)
 			}
@@ -85,13 +90,11 @@ func SendEmail(payload EmailPayload) error {
 				log.Printf("[Email Error] Client creation failed: %v", clientErr)
 				return
 			}
-			defer c.Quit()
+			defer func() { _ = c.Quit() }()
 
-			if auth != nil {
-				if err = c.Auth(auth); err != nil {
-					log.Printf("[Email Error] Auth failed: %v", err)
-					return
-				}
+			if err = c.Auth(auth); err != nil {
+				log.Printf("[Email Error] Auth failed: %v", err)
+				return
 			}
 			if err = c.Mail(from); err != nil {
 				log.Printf("[Email Error] MAIL FROM failed: %v", err)
@@ -106,8 +109,15 @@ func SendEmail(payload EmailPayload) error {
 				log.Printf("[Email Error] DATA failed: %v", dataErr)
 				return
 			}
-			_, _ = w.Write([]byte(message))
-			_ = w.Close()
+			if _, err = w.Write([]byte(message)); err != nil {
+				_ = w.Close()
+				log.Printf("[Email Error] Write failed: %v", err)
+				return
+			}
+			if err = w.Close(); err != nil {
+				log.Printf("[Email Error] Close failed: %v", err)
+				return
+			}
 		} else {
 			conn, dialErr := dialer.Dial("tcp", addr)
 			if dialErr != nil {
@@ -115,24 +125,23 @@ func SendEmail(payload EmailPayload) error {
 				return
 			}
 			_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+			defer conn.Close()
+
 			c, clientErr := smtp.NewClient(conn, cfg.SMTPHost)
 			if clientErr != nil {
-				_ = conn.Close()
 				log.Printf("[Email Warning] Failed to init SMTP client: %v", clientErr)
 				return
 			}
-			defer c.Quit()
+			defer func() { _ = c.Quit() }()
 			if ok, _ := c.Extension("STARTTLS"); ok {
 				if err = c.StartTLS(&tls.Config{ServerName: cfg.SMTPHost}); err != nil {
 					log.Printf("[Email Warning] STARTTLS failed: %v", err)
 					return
 				}
 			}
-			if auth != nil {
-				if err = c.Auth(auth); err != nil {
-					log.Printf("[Email Warning] SMTP auth failed: %v", err)
-					return
-				}
+			if err = c.Auth(auth); err != nil {
+				log.Printf("[Email Warning] SMTP auth failed: %v", err)
+				return
 			}
 			if err = c.Mail(from); err != nil {
 				log.Printf("[Email Warning] SMTP MAIL failed: %v", err)
@@ -147,15 +156,18 @@ func SendEmail(payload EmailPayload) error {
 				log.Printf("[Email Warning] SMTP DATA failed: %v", dataErr)
 				return
 			}
-			_, _ = w.Write([]byte(message))
-			_ = w.Close()
+			if _, err = w.Write([]byte(message)); err != nil {
+				_ = w.Close()
+				log.Printf("[Email Warning] SMTP Write failed: %v", err)
+				return
+			}
+			if err = w.Close(); err != nil {
+				log.Printf("[Email Warning] SMTP Close failed: %v", err)
+				return
+			}
 		}
 
-		if err != nil {
-			log.Printf("[Email Warning] Failed to send email to %s: %v", safeTo, err)
-		} else {
-			log.Printf("[Email Sent] Successfully delivered to %s (Subject: %s)", safeTo, safeSubject)
-		}
+		log.Printf("[Email Sent] Successfully delivered to %s (Subject: %s)", safeTo, safeSubject)
 	}()
 
 	return nil

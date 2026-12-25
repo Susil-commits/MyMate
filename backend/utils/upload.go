@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -20,6 +21,28 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+var sharedUploadClient = &http.Client{
+	Timeout: 20 * time.Second,
+	Transport: &http.Transport{
+		MaxIdleConns:        20,
+		MaxIdleConnsPerHost: 10,
+		IdleConnTimeout:     60 * time.Second,
+	},
+}
+
+func sanitizeOwnerSlug(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "upload"
+	}
+	return b.String()
+}
 
 // DefaultImageExtensions lists safe raster image formats for avatars and KYC uploads.
 var DefaultImageExtensions = map[string]bool{
@@ -114,15 +137,14 @@ func uploadToCloudinary(fileBytes []byte, filename, folder, publicID string) (st
 	}
 	_ = writer.Close()
 
-	endpoint := fmt.Sprintf("https://api.cloudinary.com/v1_1/%s/auto/upload", cfg.CloudinaryCloudName)
+	endpoint := fmt.Sprintf("https://api.cloudinary.com/v1_1/%s/auto/upload", url.PathEscape(cfg.CloudinaryCloudName))
 	req, err := http.NewRequest(http.MethodPost, endpoint, &body)
 	if err != nil {
 		return "", "", err
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
-	client := &http.Client{Timeout: 20 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := sharedUploadClient.Do(req)
 	if err != nil {
 		return "", "", err
 	}
@@ -182,7 +204,7 @@ func SaveValidatedUpload(
 		return "", "", http.StatusBadRequest, err
 	}
 
-	safeFilename = fmt.Sprintf("%s-%d%s", ownerHex, time.Now().UnixNano(), ext)
+	safeFilename = fmt.Sprintf("%s-%d%s", sanitizeOwnerSlug(ownerHex), time.Now().UnixNano(), ext)
 
 	// Prefer Cloudinary object storage in multi-pod / ephemeral container deployments when configured
 	if config.AppConfig != nil &&
