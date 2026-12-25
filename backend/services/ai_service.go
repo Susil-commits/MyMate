@@ -12,7 +12,10 @@ import (
 	"time"
 
 	"mymate-backend/config"
+	"mymate-backend/utils"
 )
+
+var offTopicRegex = regexp.MustCompile(`(?i)\b(who is|president|prime minister|capital of|weather in|poem|joke|recipe|cake|chocolate|world cup|olympics|football|cricket match score|python script|write code for|binary search|quicksort|hack|exploit|homework|math equation|derivative|solve x|movie|song|lyrics|celebrity|news today|history of|astronomy|physics|biology|essay on)\b`)
 
 const SystemInstruction = `You are the official AI Assistant and Platform Expert for "MyMate" — India's premier on-demand driver hiring platform.
 
@@ -72,10 +75,7 @@ func SanitizeConversationHistory(history []ChatHistoryItem, currentMessage strin
 		}
 	}
 
-	cleanMsg := strings.TrimSpace(currentMessage)
-	if len(cleanMsg) > 1000 {
-		cleanMsg = cleanMsg[:1000]
-	}
+	cleanMsg := utils.TruncateRunes(strings.TrimSpace(currentMessage), 1000)
 
 	if len(contents) > 0 && contents[len(contents)-1]["role"] == "user" {
 		contents[len(contents)-1] = map[string]interface{}{
@@ -156,7 +156,6 @@ func GetLocalPlatformResponse(query string) string {
 	}
 
 	// 2. Off-topic check
-	offTopicRegex := regexp.MustCompile(`(?i)\b(who is|president|prime minister|capital of|weather in|poem|joke|recipe|cake|chocolate|world cup|olympics|football|cricket match score|python script|write code for|binary search|quicksort|hack|exploit|homework|math equation|derivative|solve x|movie|song|lyrics|celebrity|news today|history of|astronomy|physics|biology|essay on)\b`)
 	if offTopicRegex.MatchString(q) && !strings.Contains(q, "mymate") && !strings.Contains(q, "driver") && !strings.Contains(q, "booking") {
 		return "I am **MyMate AI**, specialized exclusively in the MyMate driver booking platform and its system design. I cannot assist with outside or general topics. Please let me know how I can help you with MyMate bookings, pricing, driver KYC, safety, or platform features!"
 	}

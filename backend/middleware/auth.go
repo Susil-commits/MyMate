@@ -47,11 +47,11 @@ func Protect() gin.HandlerFunc {
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
 
 		if claims.Role == "user" {
 			var user models.User
 			err := config.DB.Collection("users").FindOne(ctx, bson.D{{Key: "_id", Value: objID}}).Decode(&user)
+			cancel()
 			if err != nil {
 				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"message": "User not found"})
 				return
@@ -76,6 +76,7 @@ func Protect() gin.HandlerFunc {
 		} else if claims.Role == "driver" {
 			var driver models.Driver
 			err := config.DB.Collection("drivers").FindOne(ctx, bson.D{{Key: "_id", Value: objID}}).Decode(&driver)
+			cancel()
 			if err != nil {
 				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"message": "Driver not found"})
 				return
@@ -100,6 +101,7 @@ func Protect() gin.HandlerFunc {
 		} else if claims.Role == "admin" {
 			var admin models.Admin
 			err := config.DB.Collection("admins").FindOne(ctx, bson.D{{Key: "_id", Value: objID}}).Decode(&admin)
+			cancel()
 			if err != nil {
 				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"message": "Admin account not found"})
 				return
@@ -113,6 +115,7 @@ func Protect() gin.HandlerFunc {
 			c.Set("userID", admin.ID)
 			c.Set("userId", admin.ID)
 		} else {
+			cancel()
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"message": "Unknown role"})
 			return
 		}
@@ -189,7 +192,6 @@ func OptionalAuth() gin.HandlerFunc {
 			objID, err := bson.ObjectIDFromHex(claims.ID)
 			if err == nil {
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				defer cancel()
 
 				if claims.Role == "user" {
 					var user models.User
@@ -219,6 +221,7 @@ func OptionalAuth() gin.HandlerFunc {
 						c.Set("userId", admin.ID)
 					}
 				}
+				cancel()
 			}
 		}
 

@@ -76,4 +76,46 @@ func TestIdempotencyReplayAndMissingKey(t *testing.T) {
 	if calls != 2 {
 		t.Fatalf("expected handler execution count=2 for distinct key, got %d", calls)
 	}
+	if w2.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for distinct key, got %d", w2.Code)
+	}
+}
+
+func TestIdempotency_CrossEndpointIsolationAndMaxKeyLength(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	r := gin.New()
+	r.POST("/book", Idempotency(), func(c *gin.Context) {
+		c.JSON(http.StatusCreated, gin.H{"endpoint": "book"})
+	})
+	r.POST("/refund", Idempotency(), func(c *gin.Context) {
+		c.JSON(http.StatusCreated, gin.H{"endpoint": "refund"})
+	})
+
+	req1 := httptest.NewRequest(http.MethodPost, "/book", nil)
+	req1.Header.Set("Idempotency-Key", "shared-idem-key-xyz")
+	w1 := httptest.NewRecorder()
+	r.ServeHTTP(w1, req1)
+
+	req2 := httptest.NewRequest(http.MethodPost, "/refund", nil)
+	req2.Header.Set("Idempotency-Key", "shared-idem-key-xyz")
+	w2 := httptest.NewRecorder()
+	r.ServeHTTP(w2, req2)
+
+	if w2.Header().Get("X-Idempotent-Replay") == "true" {
+		t.Fatal("expected distinct endpoint NOT to replay response from another endpoint")
+	}
+
+	// Oversized key must be rejected with 400
+	tooLong := make([]byte, 200)
+	for i := range tooLong {
+		tooLong[i] = 'a'
+	}
+	req3 := httptest.NewRequest(http.MethodPost, "/book", nil)
+	req3.Header.Set("Idempotency-Key", string(tooLong))
+	w3 := httptest.NewRecorder()
+	r.ServeHTTP(w3, req3)
+	if w3.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for oversized idempotency key, got %d", w3.Code)
+	}
 }

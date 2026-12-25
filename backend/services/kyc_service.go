@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,6 +13,24 @@ import (
 
 	"mymate-backend/config"
 )
+
+var sharedKycHTTPClient = &http.Client{
+	Timeout: 8 * time.Second,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 2 || !isAllowedKycHost(req.URL) {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	},
+}
+
+func isAllowedKycHost(u *url.URL) bool {
+	if u == nil || u.Scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "res.cloudinary.com"
+}
 
 type KycResult struct {
 	ExtractedLicenseNumber string   `json:"extractedLicenseNumber"`
@@ -104,21 +123,30 @@ func InspectLicenseDocument(imageURL string) KycResult {
 func loadDocumentBytes(imageURL string) ([]byte, string) {
 	const maxDocSize = 5 * 1024 * 1024
 
-	// 1. Local /uploads/... file path
+	// 1. Local /uploads/... file path (strictly confined inside ./uploads/)
 	if strings.HasPrefix(imageURL, "/uploads/") {
+		baseDir, baseErr := filepath.Abs("uploads")
+		if baseErr != nil {
+			return nil, ""
+		}
 		cleanRel := filepath.Clean(strings.TrimPrefix(imageURL, "/"))
-		if strings.HasPrefix(cleanRel, "uploads") {
-			if data, err := os.ReadFile(cleanRel); err == nil && len(data) <= maxDocSize {
+		absTarget, absErr := filepath.Abs(cleanRel)
+		if absErr != nil {
+			return nil, ""
+		}
+		prefix := baseDir + string(os.PathSeparator)
+		if strings.HasPrefix(absTarget, prefix) {
+			if data, err := os.ReadFile(absTarget); err == nil && len(data) <= maxDocSize {
 				return data, http.DetectContentType(data)
 			}
 		}
 		return nil, ""
 	}
 
-	// 2. Remote HTTPS URL (e.g., Cloudinary)
-	if strings.HasPrefix(imageURL, "https://") || strings.HasPrefix(imageURL, "http://") {
-		client := &http.Client{Timeout: 8 * time.Second}
-		resp, err := client.Get(imageURL)
+	// 2. Remote HTTPS URL (strictly allowlisted to Cloudinary CDN to prevent SSRF)
+	parsed, parseErr := url.Parse(imageURL)
+	if parseErr == nil && isAllowedKycHost(parsed) {
+		resp, err := sharedKycHTTPClient.Get(parsed.String())
 		if err != nil {
 			return nil, ""
 		}

@@ -19,9 +19,16 @@ type CachedIdempotencyResponse struct {
 	Headers    map[string]string `json:"headers"`
 }
 
+const (
+	maxIdempotencyKeyLen   = 128
+	maxIdempotencyBodySize = 256 * 1024 // 256 KB
+	idempotencySweepEvery  = 60 * time.Second
+)
+
 var (
-	memIdempotency   sync.Map
-	memIdempotencyMu sync.Mutex
+	memIdempotency       sync.Map
+	memIdempotencyMu     sync.Mutex
+	lastIdempotencySweep time.Time
 )
 
 type memItem struct {
@@ -30,8 +37,11 @@ type memItem struct {
 	expiresAt time.Time
 }
 
-func sweepExpiredMemIdempotency() {
-	now := time.Now()
+func sweepExpiredMemIdempotency(now time.Time) {
+	if now.Sub(lastIdempotencySweep) < idempotencySweepEvery {
+		return
+	}
+	lastIdempotencySweep = now
 	count := 0
 	memIdempotency.Range(func(k, v interface{}) bool {
 		count++
@@ -41,7 +51,7 @@ func sweepExpiredMemIdempotency() {
 		return true
 	})
 	if count > 5000 {
-		// Safety cap: evict oldest entries if map grows unbounded under memory mode
+		// Safety cap: evict entries if map grows unbounded under memory mode
 		evicted := 0
 		memIdempotency.Range(func(k, _ interface{}) bool {
 			memIdempotency.Delete(k)
@@ -67,6 +77,10 @@ func Idempotency() gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		if len(key) > maxIdempotencyKeyLen {
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"message": "Idempotency key exceeds maximum length (128 characters)"})
+			return
+		}
 
 		userID := "anon"
 		if uid, exists := c.Get("userId"); exists {
@@ -78,9 +92,16 @@ func Idempotency() gin.HandlerFunc {
 		} else if uid, exists := c.Get("userID"); exists {
 			if stringer, ok := uid.(interface{ Hex() string }); ok {
 				userID = stringer.Hex()
+			} else if str, ok := uid.(string); ok {
+				userID = str
 			}
 		}
-		cacheKey := "idempotency:" + userID + ":" + key
+		routeScope := c.FullPath()
+		if routeScope == "" {
+			routeScope = c.Request.URL.Path
+		}
+		// Scope by user + HTTP method + route so reusing a key on a different endpoint cannot replay across routes
+		cacheKey := "idempotency:" + userID + ":" + method + ":" + routeScope + ":" + key
 
 		useRedis := config.RedisClient != nil
 		// 1. Try Redis first with atomic SetNX lock
@@ -118,11 +139,12 @@ func Idempotency() gin.HandlerFunc {
 
 		if !useRedis {
 			// 2. Fall back to atomic in-memory idempotency cache with in-flight lock
+			now := time.Now()
 			memIdempotencyMu.Lock()
-			sweepExpiredMemIdempotency()
+			sweepExpiredMemIdempotency(now)
 			if item, ok := memIdempotency.Load(cacheKey); ok {
 				m := item.(memItem)
-				if time.Now().Before(m.expiresAt) {
+				if now.Before(m.expiresAt) {
 					memIdempotencyMu.Unlock()
 					if m.inFlight {
 						c.AbortWithStatusJSON(http.StatusConflict, gin.H{
@@ -142,12 +164,12 @@ func Idempotency() gin.HandlerFunc {
 			}
 			memIdempotency.Store(cacheKey, memItem{
 				inFlight:  true,
-				expiresAt: time.Now().Add(30 * time.Second),
+				expiresAt: now.Add(30 * time.Second),
 			})
 			memIdempotencyMu.Unlock()
 		}
 
-		blw := &bodyLogWriter{body: bytes.NewBufferString(""), ResponseWriter: c.Writer}
+		blw := &bodyLogWriter{body: bytes.NewBuffer(nil), ResponseWriter: c.Writer, maxBytes: maxIdempotencyBodySize}
 		c.Writer = blw
 
 		completed := false
@@ -165,14 +187,12 @@ func Idempotency() gin.HandlerFunc {
 
 		c.Next()
 
-		if c.Writer.Status() >= 200 && c.Writer.Status() < 300 {
+		if !blw.overflow && c.Writer.Status() >= 200 && c.Writer.Status() < 300 {
 			completed = true
 			bodyStr := blw.body.String()
 			headers := make(map[string]string)
-			for k, v := range c.Writer.Header() {
-				if len(v) > 0 {
-					headers[k] = v[0]
-				}
+			if ct := c.Writer.Header().Get("Content-Type"); ct != "" {
+				headers["Content-Type"] = ct
 			}
 
 			cached := CachedIdempotencyResponse{

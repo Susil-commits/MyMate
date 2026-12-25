@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -18,7 +19,23 @@ import (
 	"mymate-backend/telemetry"
 )
 
-var startTime = time.Now()
+var (
+	startTime = time.Now()
+	corrSeq   uint64
+)
+
+func sanitizeCorrelationID(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 128 {
+		return ""
+	}
+	for _, r := range raw {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.') {
+			return ""
+		}
+	}
+	return raw
+}
 
 func SetupRoutes(r *gin.Engine) {
 	// Global Middleware
@@ -27,12 +44,13 @@ func SetupRoutes(r *gin.Engine) {
 
 	// Security & correlation headers (Distributed Tracing)
 	r.Use(func(c *gin.Context) {
-		corrID := c.GetHeader("X-Correlation-Id")
+		corrID := sanitizeCorrelationID(c.GetHeader("X-Correlation-Id"))
 		if corrID == "" {
-			corrID = c.GetHeader("X-Request-Id")
+			corrID = sanitizeCorrelationID(c.GetHeader("X-Request-Id"))
 		}
 		if corrID == "" {
-			corrID = fmt.Sprintf("corr_%d", time.Now().UnixNano())
+			seq := atomic.AddUint64(&corrSeq, 1)
+			corrID = fmt.Sprintf("corr_%d_%d", time.Now().UnixNano(), seq)
 		}
 		c.Set("correlationId", corrID)
 		c.Set("traceId", corrID)
@@ -113,7 +131,7 @@ func SetupRoutes(r *gin.Engine) {
 		}
 
 		// 2. Check Redis
-		if config.AppConfig.DisableRedis {
+		if config.AppConfig != nil && config.AppConfig.DisableRedis {
 			dependencies["redis"] = gin.H{"status": "ok", "message": "disabled"}
 		} else if config.RedisClient != nil {
 			redisStart := time.Now()
@@ -134,7 +152,7 @@ func SetupRoutes(r *gin.Engine) {
 		}
 
 		// 3. Check Kafka
-		if !config.AppConfig.KafkaEnabled {
+		if config.AppConfig == nil || !config.AppConfig.KafkaEnabled {
 			dependencies["kafka"] = gin.H{"status": "ok", "message": "disabled"}
 		} else if config.IsKafkaConnected() {
 			dependencies["kafka"] = gin.H{"status": "ok"}
@@ -212,7 +230,7 @@ func registerEndpoints(rg *gin.RouterGroup) {
 
 		auth.POST("/forgot-password", middleware.AuthLimiter(), controllers.ForgotPassword)
 		auth.POST("/reset-password", middleware.AuthLimiter(), controllers.ResetPassword)
-		auth.POST("/verify-email", controllers.VerifyEmail)
+		auth.POST("/verify-email", middleware.AuthLimiter(), controllers.VerifyEmail)
 		auth.POST("/resend-verification", middleware.AuthLimiter(), controllers.ResendVerification)
 		auth.GET("/csrf-token", controllers.GetCsrfToken)
 
@@ -253,7 +271,7 @@ func registerEndpoints(rg *gin.RouterGroup) {
 		bookings.GET("/driver/stats", middleware.Protect(), middleware.AuthorizeDriver(), controllers.GetDriverStats)
 		bookings.GET("/:id", middleware.Protect(), controllers.GetBookingByID)
 		bookings.PUT("/:id/status", middleware.Protect(), middleware.Idempotency(), controllers.UpdateBookingStatus)
-		bookings.POST("/:id/sos", middleware.Protect(), middleware.AuthorizeUserOrDriver(), controllers.TriggerEmergencySOS)
+		bookings.POST("/:id/sos", middleware.Protect(), middleware.AuthorizeUserOrDriver(), middleware.TwoFactorLimiter(), controllers.TriggerEmergencySOS)
 		bookings.GET("/:id/calendar", middleware.Protect(), controllers.DownloadCalendar)
 		bookings.GET("/:id/calendar.ics", middleware.Protect(), controllers.DownloadCalendar)
 		bookings.GET("/:id/invoice", middleware.Protect(), controllers.DownloadInvoice)
@@ -326,8 +344,8 @@ func registerEndpoints(rg *gin.RouterGroup) {
 	{
 		wallet.GET("", middleware.Protect(), controllers.GetWalletTransactions)
 		wallet.GET("/", middleware.Protect(), controllers.GetWalletTransactions)
-		wallet.POST("/order", middleware.Protect(), middleware.Idempotency(), controllers.CreateWalletOrder)
-		wallet.POST("/verify", middleware.Protect(), middleware.Idempotency(), controllers.VerifyWalletPayment)
+		wallet.POST("/order", middleware.Protect(), middleware.PaymentLimiter(), middleware.Idempotency(), controllers.CreateWalletOrder)
+		wallet.POST("/verify", middleware.Protect(), middleware.PaymentLimiter(), middleware.Idempotency(), controllers.VerifyWalletPayment)
 	}
 
 	// /promos
@@ -335,7 +353,7 @@ func registerEndpoints(rg *gin.RouterGroup) {
 	{
 		promos.GET("", middleware.Protect(), controllers.GetPromoCodes)
 		promos.GET("/", middleware.Protect(), controllers.GetPromoCodes)
-		promos.POST("/validate", middleware.Protect(), controllers.ValidatePromoCode)
+		promos.POST("/validate", middleware.Protect(), middleware.AuthLimiter(), controllers.ValidatePromoCode)
 		promos.POST("/create", middleware.Protect(), middleware.AuthorizeAdmin(), controllers.CreatePromoCode)
 	}
 

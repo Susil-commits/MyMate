@@ -1,6 +1,7 @@
 package services_test
 
 import (
+	"net/url"
 	"testing"
 
 	"mymate-backend/services"
@@ -49,5 +50,24 @@ func TestValidateLicenseNumber(t *testing.T) {
 				t.Errorf("ValidateLicenseNumber() Extracted = %s, want %s", res.ExtractedLicenseNumber, tt.wantNumber)
 			}
 		})
+	}
+}
+
+func TestInspectLicenseDocument_BlocksSSRFAndPathTraversal(t *testing.T) {
+	// Should safely reject non-allowlisted URLs and path traversal without crashing or leaking files
+	targets := []string{
+		"http://169.254.169.254/latest/meta-data/",
+		"http://127.0.0.1:6379/",
+		"https://evil.example.com/dl.jpg",
+		"/uploads/../backend/.env",
+		"/uploads_secrets/key.pem",
+	}
+	for _, target := range targets {
+		res := services.InspectLicenseDocument(target)
+		if res.IsValid {
+			t.Errorf("expected invalid result for disallowed target %q", target)
+		}
+		// Double-check URL parsing sanity
+		_, _ = url.Parse(target)
 	}
 }

@@ -56,7 +56,7 @@ func CSRFProtection() gin.HandlerFunc {
 		cookieVal, err := c.Cookie("XSRF-TOKEN")
 		if err != nil || cookieVal == "" || !VerifyCsrfToken(cookieVal) {
 			newToken := GenerateCsrfToken()
-			isProd := config.AppConfig.AppEnv == "production"
+			isProd := config.AppConfig != nil && config.AppConfig.AppEnv == "production"
 			sameSite := http.SameSiteLaxMode
 			if isProd {
 				sameSite = http.SameSiteNoneMode
@@ -73,8 +73,8 @@ func CSRFProtection() gin.HandlerFunc {
 			return
 		}
 
-		// Webhook route bypass
-		if strings.Contains(c.Request.URL.Path, "/payments/webhook") {
+		// Webhook route bypass (exact suffix match)
+		if strings.HasSuffix(c.Request.URL.Path, "/payments/webhook") {
 			c.Next()
 			return
 		}
