@@ -2,8 +2,11 @@ package socket
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"log"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -31,9 +34,10 @@ type WSOutbound struct {
 }
 
 type ClusterWSPacket struct {
-	Room  string      `json:"room"`
-	Event string      `json:"event"`
-	Data  interface{} `json:"data"`
+	SenderID string      `json:"senderId,omitempty"`
+	Room     string      `json:"room"`
+	Event    string      `json:"event"`
+	Data     interface{} `json:"data"`
 }
 
 type LocationUpdateEvent struct {
@@ -52,11 +56,38 @@ const (
 )
 
 type Client struct {
-	conn   *websocket.Conn
-	send   chan []byte
-	claims *utils.JWTClaims
-	rooms  map[string]bool
-	mu     sync.Mutex
+	conn         *websocket.Conn
+	send         chan []byte
+	claims       *utils.JWTClaims
+	rooms        map[string]bool
+	authBookings map[string]time.Time
+	closed       bool
+	mu           sync.Mutex
+}
+
+func (c *Client) trySend(payload []byte) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return true // already disconnected; don't trigger slow-client teardown
+	}
+	select {
+	case c.send <- payload:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Client) closeSend() {
+	c.mu.Lock()
+	if !c.closed {
+		c.closed = true
+		close(c.send)
+	}
+	c.rooms = nil
+	c.authBookings = nil
+	c.mu.Unlock()
 }
 
 type Hub struct {
@@ -70,12 +101,20 @@ type Hub struct {
 
 var (
 	hub      *Hub
+	hubMu    sync.Mutex
+	podID    = generatePodID()
 	upgrader = websocket.Upgrader{
 		ReadBufferSize:  4096,
 		WriteBufferSize: 4096,
 		CheckOrigin:     checkWSOrigin,
 	}
 )
+
+func generatePodID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
 
 func checkWSOrigin(req *http.Request) bool {
 	origin := strings.TrimRight(req.Header.Get("Origin"), "/")
@@ -100,6 +139,8 @@ func checkWSOrigin(req *http.Request) bool {
 }
 
 func InitSocket() *Hub {
+	hubMu.Lock()
+	defer hubMu.Unlock()
 	if hub != nil {
 		return hub
 	}
@@ -110,29 +151,32 @@ func InitSocket() *Hub {
 		stopCh:      make(chan struct{}),
 	}
 	go startRedisWSClusterListener(hub.stopCh)
-	log.Println("[WebSocket] Native Gorilla WebSocket Hub initialized at /ws")
+	log.Printf("[WebSocket] Native Gorilla WebSocket Hub initialized at /ws (pod: %s)", podID)
 	return hub
 }
 
 func StopSocket() {
-	if hub == nil {
+	hubMu.Lock()
+	h := hub
+	hub = nil
+	hubMu.Unlock()
+	if h == nil {
 		return
 	}
 	select {
-	case <-hub.stopCh:
+	case <-h.stopCh:
 	default:
-		close(hub.stopCh)
+		close(h.stopCh)
 	}
-	hub.mu.Lock()
-	for c := range hub.clients {
-		close(c.send)
+	h.mu.Lock()
+	for c := range h.clients {
+		c.closeSend()
 		_ = c.conn.Close()
 	}
-	hub.clients = make(map[*Client]bool)
-	hub.rooms = make(map[string]map[*Client]bool)
-	hub.driverConns = make(map[string]int)
-	hub.mu.Unlock()
-	hub = nil
+	h.clients = make(map[*Client]bool)
+	h.rooms = make(map[string]map[*Client]bool)
+	h.driverConns = make(map[string]int)
+	h.mu.Unlock()
 }
 
 func (h *Hub) register(c *Client) {
@@ -168,7 +212,12 @@ func (h *Hub) unregister(c *Client) {
 			}
 		}
 	}
+	if !c.closed {
+		c.closed = true
+		close(c.send)
+	}
 	c.rooms = nil
+	c.authBookings = nil
 	c.mu.Unlock()
 
 	if c.claims != nil && c.claims.Role == "driver" {
@@ -178,7 +227,6 @@ func (h *Hub) unregister(c *Client) {
 			removeDriverID = c.claims.ID
 		}
 	}
-	close(c.send)
 	h.mu.Unlock()
 
 	telemetry.ActiveWebSockets.Dec()
@@ -247,12 +295,12 @@ func (h *Hub) broadcastLocal(room, event string, data interface{}) {
 	h.mu.RUnlock()
 
 	for _, c := range targets {
-		select {
-		case c.send <- payload:
-		default:
+		if !c.trySend(payload) {
 			// Slow client backpressure protection: drop slow connection instead of blocking cluster
 			go func(client *Client) {
-				_ = client.conn.Close()
+				if client.conn != nil {
+					_ = client.conn.Close()
+				}
 				h.unregister(client)
 			}(c)
 		}
@@ -317,9 +365,7 @@ func authenticateWSRequest(r *http.Request) *utils.JWTClaims {
 
 func Handler() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if hub == nil {
-			InitSocket()
-		}
+		h := InitSocket()
 		claims := authenticateWSRequest(c.Request)
 		if claims == nil {
 			c.JSON(http.StatusUnauthorized, gin.H{"message": "WebSocket authentication required"})
@@ -333,15 +379,16 @@ func Handler() gin.HandlerFunc {
 		}
 
 		client := &Client{
-			conn:   conn,
-			send:   make(chan []byte, 64),
-			claims: claims,
-			rooms:  make(map[string]bool),
+			conn:         conn,
+			send:         make(chan []byte, 64),
+			claims:       claims,
+			rooms:        make(map[string]bool),
+			authBookings: make(map[string]time.Time),
 		}
 
-		hub.register(client)
+		h.register(client)
 		go client.writePump()
-		go client.readPump(hub)
+		go client.readPump(h)
 	}
 }
 
@@ -469,6 +516,47 @@ func isAuthorizedForConversation(claims *utils.JWTClaims, convID string) bool {
 	return false
 }
 
+func isValidCoordinate(lat, lng float64) bool {
+	return !math.IsNaN(lat) && !math.IsInf(lat, 0) &&
+		!math.IsNaN(lng) && !math.IsInf(lng, 0) &&
+		lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180
+}
+
+func (c *Client) isAuthorizedForBookingCached(bookingID string) bool {
+	if bookingID == "" {
+		return false
+	}
+	now := time.Now()
+	c.mu.Lock()
+	if exp, ok := c.authBookings[bookingID]; ok && now.Before(exp) {
+		c.mu.Unlock()
+		return true
+	}
+	c.mu.Unlock()
+
+	if !isAuthorizedForBooking(c.claims, bookingID) {
+		return false
+	}
+
+	c.mu.Lock()
+	if c.authBookings != nil {
+		// Bound map size per client connection
+		if len(c.authBookings) >= 64 {
+			for k, exp := range c.authBookings {
+				if now.After(exp) {
+					delete(c.authBookings, k)
+				}
+			}
+			if len(c.authBookings) >= 64 {
+				c.authBookings = make(map[string]time.Time)
+			}
+		}
+		c.authBookings[bookingID] = now.Add(60 * time.Second)
+	}
+	c.mu.Unlock()
+	return true
+}
+
 func handleClientEvent(h *Hub, c *Client, event string, raw json.RawMessage) {
 	if c.claims == nil {
 		return
@@ -529,15 +617,20 @@ func handleClientEvent(h *Hub, c *Client, event string, raw json.RawMessage) {
 		if err := json.Unmarshal(raw, &data); err != nil {
 			return
 		}
-		if data.Lat < -90 || data.Lat > 90 || data.Lng < -180 || data.Lng > 180 {
+		if !isValidCoordinate(data.Lat, data.Lng) {
 			return
+		}
+		if math.IsNaN(data.Heading) || math.IsInf(data.Heading, 0) {
+			data.Heading = 0
 		}
 
 		driverID := c.claims.ID
 		if config.RedisClient != nil {
-			ctxGeo, cancelGeo := context.WithTimeout(context.Background(), 1*time.Second)
-			_ = config.GeoAddDriver(ctxGeo, "drivers:active", data.Lng, data.Lat, driverID)
-			cancelGeo()
+			go func(dID string, lng, lat float64) {
+				ctxGeo, cancelGeo := context.WithTimeout(context.Background(), 1*time.Second)
+				defer cancelGeo()
+				_ = config.GeoAddDriver(ctxGeo, "drivers:active", lng, lat, dID)
+			}(driverID, data.Lng, data.Lat)
 		}
 
 		locPayload := map[string]interface{}{
@@ -551,8 +644,8 @@ func handleClientEvent(h *Hub, c *Client, event string, raw json.RawMessage) {
 		// Broadcast to active radar viewers
 		BroadcastCluster("radar_pool", "location_update", locPayload)
 
-		// Broadcast to booking room ONLY if this driver owns the booking
-		if data.BookingID != "" && isAuthorizedForBooking(c.claims, data.BookingID) {
+		// Broadcast to booking room ONLY if this driver owns the booking (cached per client for 60s)
+		if data.BookingID != "" && c.isAuthorizedForBookingCached(data.BookingID) {
 			BroadcastCluster("booking_"+data.BookingID, "location_update", locPayload)
 		}
 
@@ -626,71 +719,81 @@ func startRedisWSClusterListener(stopCh <-chan struct{}) {
 		return
 	}
 
-	go func() {
-		backoff := 500 * time.Millisecond
+	backoff := 500 * time.Millisecond
+	for {
+		select {
+		case <-stopCh:
+			return
+		default:
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		pubsub := config.SubscribeWSChannel(ctx, WSClusterChannel)
+		if pubsub == nil {
+			cancel()
+			return
+		}
+
+		ch := pubsub.Channel()
+		log.Println("[WebSocket Cluster] Connected to Redis Pub/Sub multi-pod bridge")
+		backoff = 500 * time.Millisecond
+
+	readLoop:
 		for {
 			select {
 			case <-stopCh:
-				return
-			default:
-			}
-
-			ctx, cancel := context.WithCancel(context.Background())
-			pubsub := config.SubscribeWSChannel(ctx, WSClusterChannel)
-			if pubsub == nil {
+				_ = pubsub.Close()
 				cancel()
 				return
-			}
-
-			ch := pubsub.Channel()
-			log.Println("[WebSocket Cluster] Connected to Redis Pub/Sub multi-pod bridge")
-			backoff = 500 * time.Millisecond
-
-		readLoop:
-			for {
-				select {
-				case <-stopCh:
-					_ = pubsub.Close()
-					cancel()
-					return
-				case msg, ok := <-ch:
-					if !ok {
-						break readLoop
+			case msg, ok := <-ch:
+				if !ok {
+					break readLoop
+				}
+				var packet ClusterWSPacket
+				if err := json.Unmarshal([]byte(msg.Payload), &packet); err == nil {
+					if packet.SenderID != "" && packet.SenderID == podID {
+						continue // Ignore events originated by this pod (already delivered locally)
 					}
-					var packet ClusterWSPacket
-					if err := json.Unmarshal([]byte(msg.Payload), &packet); err == nil && hub != nil {
-						hub.broadcastLocal(packet.Room, packet.Event, packet.Data)
+					hubMu.Lock()
+					h := hub
+					hubMu.Unlock()
+					if h != nil {
+						h.broadcastLocal(packet.Room, packet.Event, packet.Data)
 					}
 				}
 			}
-
-			_ = pubsub.Close()
-			cancel()
-			log.Printf("[WebSocket Cluster] Redis Pub/Sub disconnected, reconnecting in %v...", backoff)
-			select {
-			case <-stopCh:
-				return
-			case <-time.After(backoff):
-			}
-			if backoff < 10*time.Second {
-				backoff *= 2
-			}
 		}
-	}()
+
+		_ = pubsub.Close()
+		cancel()
+		log.Printf("[WebSocket Cluster] Redis Pub/Sub disconnected, reconnecting in %v...", backoff)
+		select {
+		case <-stopCh:
+			return
+		case <-time.After(backoff):
+		}
+		if backoff < 10*time.Second {
+			backoff *= 2
+		}
+	}
 }
 
 // BroadcastCluster delivers the event to local WebSocket connections and relays to other cluster pods via Redis
 func BroadcastCluster(room, event string, data interface{}) {
-	if hub == nil {
+	hubMu.Lock()
+	h := hub
+	hubMu.Unlock()
+	if h == nil {
 		return
 	}
-	hub.broadcastLocal(room, event, data)
+	h.broadcastLocal(room, event, data)
 
 	if config.RedisClient != nil {
 		packet := ClusterWSPacket{
-			Room:  room,
-			Event: event,
-			Data:  data,
+			SenderID: podID,
+			Room:     room,
+			Event:    event,
+			Data:     data,
 		}
 		if bytesData, err := json.Marshal(packet); err == nil {
 			go func() {
