@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
-import api, { ensureCsrfToken } from "../api/axios";
+import api, { ensureCsrfToken, clearCsrfTokenCache } from "../api/axios";
 
 export type UserRole = "user" | "driver" | "admin";
 
@@ -195,6 +195,17 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     loadUser();
   }, [loadUser]);
 
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      clearCsrfTokenCache();
+      setUser(null);
+      setRole(null);
+      setNeedsProfileCompletion(false);
+    };
+    window.addEventListener("unauthorized-error", handleUnauthorized);
+    return () => window.removeEventListener("unauthorized-error", handleUnauthorized);
+  }, []);
+
   const login = async (
     endpoint: string,
     credentials: LoginCredentials
@@ -256,6 +267,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     } catch {
       // Clear local auth state even if session already expired
     }
+    clearCsrfTokenCache();
     setUser(null);
     setRole(null);
     setNeedsProfileCompletion(false);

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "./AuthContext";
 import { API_ORIGIN } from "../utils/constants";
 
@@ -41,6 +41,7 @@ class NativeWebSocketClient implements RealtimeSocket {
   private ws: WebSocket | null = null;
   private listeners = new Map<string, Set<EventHandler>>();
   private outboundQueue: Array<{ event: string; data?: unknown }> = [];
+  private activeRooms = new Map<string, { event: string; data?: unknown }>();
   private closedByCaller = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private backoffMs = 1000;
@@ -50,6 +51,56 @@ class NativeWebSocketClient implements RealtimeSocket {
   constructor(url: string) {
     this.url = url;
     this.connect();
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", this.handleOnline);
+    }
+  }
+
+  private handleOnline = () => {
+    if (!this.closedByCaller && !this.connected && !this.ws) {
+      this.backoffMs = 1000;
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      this.connect();
+    }
+  };
+
+  private scheduleReconnect() {
+    if (this.closedByCaller || this.reconnectTimer) return;
+    // Randomized jitter (70%-130%) prevents thundering herd reconnect storms after pod restarts
+    const jittered = Math.round(this.backoffMs * (0.7 + Math.random() * 0.6));
+    this.backoffMs = Math.min(this.backoffMs * 2, 15000);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect();
+    }, jittered);
+  }
+
+  private trackRoomSubscription(event: string, data?: unknown) {
+    const extractId = (val: unknown): string => {
+      if (typeof val === "string") return val;
+      if (val && typeof val === "object") {
+        const obj = val as Record<string, unknown>;
+        return String(obj.bookingId || obj.conversationId || obj.id || "");
+      }
+      return "";
+    };
+    const roomId = extractId(data);
+    if (event === "join_booking" && roomId) {
+      this.activeRooms.set(`booking:${roomId}`, { event, data });
+    } else if (event === "leave_booking" && roomId) {
+      this.activeRooms.delete(`booking:${roomId}`);
+    } else if (event === "join_conversation" && roomId) {
+      this.activeRooms.set(`conv:${roomId}`, { event, data });
+    } else if (event === "leave_conversation" && roomId) {
+      this.activeRooms.delete(`conv:${roomId}`);
+    } else if (event === "join_radar") {
+      this.activeRooms.set("radar", { event, data });
+    } else if (event === "leave_radar") {
+      this.activeRooms.delete("radar");
+    }
   }
 
   private connect() {
@@ -62,6 +113,12 @@ class NativeWebSocketClient implements RealtimeSocket {
         this.connected = true;
         this.backoffMs = 1000;
         this.dispatch("connect", undefined);
+        // Automatically re-join tracked rooms after reconnect so live tracking/chat recovers cleanly
+        this.activeRooms.forEach((sub) => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ event: sub.event, data: sub.data ?? {} }));
+          }
+        });
         // Flush queued room joins or messages emitted during handshake
         while (this.outboundQueue.length > 0 && ws.readyState === WebSocket.OPEN) {
           const item = this.outboundQueue.shift();
@@ -89,21 +146,15 @@ class NativeWebSocketClient implements RealtimeSocket {
         if (wasConnected) {
           this.dispatch("disconnect", undefined);
         }
-        if (!this.closedByCaller) {
-          const delay = this.backoffMs;
-          this.backoffMs = Math.min(this.backoffMs * 2, 15000);
-          this.reconnectTimer = setTimeout(() => this.connect(), delay);
-        }
+        this.scheduleReconnect();
       };
 
       ws.onerror = () => {
         this.dispatch("connect_error", undefined);
       };
     } catch {
-      // Retry on transient constructor failure
-      if (!this.closedByCaller) {
-        this.reconnectTimer = setTimeout(() => this.connect(), this.backoffMs);
-      }
+      this.ws = null;
+      this.scheduleReconnect();
     }
   }
 
@@ -136,6 +187,7 @@ class NativeWebSocketClient implements RealtimeSocket {
   }
 
   emit(event: string, data?: unknown) {
+    this.trackRoomSubscription(event, data);
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ event, data: data ?? {} }));
     } else if (!this.closedByCaller) {
@@ -149,6 +201,9 @@ class NativeWebSocketClient implements RealtimeSocket {
   disconnect() {
     this.closedByCaller = true;
     this.connected = false;
+    if (typeof window !== "undefined") {
+      window.removeEventListener("online", this.handleOnline);
+    }
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -163,6 +218,7 @@ class NativeWebSocketClient implements RealtimeSocket {
     }
     this.listeners.clear();
     this.outboundQueue = [];
+    this.activeRooms.clear();
   }
 }
 
@@ -173,13 +229,13 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [activeDispatchOffer, setActiveDispatchOffer] = useState<DispatchOffer | null>(null);
   const offerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const clearDispatchOffer = () => {
+  const clearDispatchOffer = useCallback(() => {
     setActiveDispatchOffer(null);
     if (offerTimerRef.current) {
       clearTimeout(offerTimerRef.current);
       offerTimerRef.current = null;
     }
-  };
+  }, []);
 
   const userId = user?._id || user?.id;
 
@@ -248,8 +304,13 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, [userId, role]);
 
+  const contextValue = useMemo(
+    () => ({ socket, isConnected, activeDispatchOffer, clearDispatchOffer }),
+    [socket, isConnected, activeDispatchOffer, clearDispatchOffer]
+  );
+
   return (
-    <SocketContext.Provider value={{ socket, isConnected, activeDispatchOffer, clearDispatchOffer }}>
+    <SocketContext.Provider value={contextValue}>
       {children}
     </SocketContext.Provider>
   );

@@ -4,6 +4,7 @@ const baseURL = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
 
 const api = axios.create({
   baseURL,
+  timeout: 20000,
   headers: { "Content-Type": "application/json" },
   withCredentials: true,
   xsrfCookieName: "XSRF-TOKEN",
@@ -14,6 +15,11 @@ const api = axios.create({
 // the signed HMAC token even when document.cookie cannot read third-party cookies.
 let csrfTokenCache = "";
 let csrfInflightPromise = null;
+
+export function clearCsrfTokenCache() {
+  csrfTokenCache = "";
+  csrfInflightPromise = null;
+}
 
 const MUTATING_METHODS = new Set(["post", "put", "patch", "delete"]);
 
@@ -94,7 +100,8 @@ api.interceptors.response.use(
           path.includes("/reset-password") ||
           path.includes("/verify-email") ||
           path === "/" ||
-          path === "/drivers";
+          path === "/drivers" ||
+          path.startsWith("/drivers/");
 
         if (!isAuthOrPublicPage && !isRedirecting) {
           isRedirecting = true;

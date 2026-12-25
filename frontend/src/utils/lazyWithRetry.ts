@@ -11,7 +11,9 @@ export function lazyWithRetry<T extends ComponentType<any>>(
   return lazy(async () => {
     const storageKey = "chunk_load_failed_retry";
     try {
-      return await factory();
+      const mod = await factory();
+      window.sessionStorage.removeItem(storageKey);
+      return mod;
     } catch (error: any) {
       const msg = error?.message || String(error);
       const isChunkError =
