@@ -34,20 +34,30 @@ export default function AdminUsersPage() {
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
+    let active = true;
     const fetchUsers = async () => {
       setLoading(true);
       try {
         const { data } = await api.get(`/admin/users?page=${page}&limit=20`);
+        if (!active) return;
         const payload = data?.data || data;
         setUsers(payload?.users || []);
-        setPagination(payload?.pagination || { page: 1, pages: 1, total: 0 });
+        const pg = payload?.pagination;
+        setPagination({
+          page: pg?.page ?? page,
+          pages: pg?.totalPages ?? pg?.pages ?? 1,
+          total: pg?.total ?? 0,
+        });
       } catch (err) {
-        console.error(err);
+        if (active) console.error(err);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
     fetchUsers();
+    return () => {
+      active = false;
+    };
   }, [page]);
 
   const handleToggle = async (userId: string) => {

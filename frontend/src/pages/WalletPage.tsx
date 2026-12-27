@@ -32,7 +32,8 @@ interface WalletTransaction {
 }
 
 interface PayoutItem {
-  _id: string;
+  id?: string;
+  _id?: string;
   amount: number;
   method: string;
   referenceId: string;
@@ -94,8 +95,8 @@ export default function WalletPage() {
   const handleAddMoney = async (e: React.FormEvent) => {
     e.preventDefault();
     const amount = Number(addAmount);
-    if (!amount || amount < 10) {
-      toast.error("Minimum recharge amount is ₹10");
+    if (!Number.isFinite(amount) || amount < 10 || amount > 100000) {
+      toast.error("Wallet recharge amount must be between ₹10 and ₹100,000");
       return;
     }
 
@@ -277,6 +278,8 @@ export default function WalletPage() {
                 <input
                   type="number"
                   min="10"
+                  max="100000"
+                  step="any"
                   value={addAmount}
                   onChange={(e) => setAddAmount(e.target.value)}
                   placeholder="Amount (min 10)"
@@ -339,7 +342,7 @@ export default function WalletPage() {
           <div className="space-y-2.5">
             {payouts.map((p) => (
               <div
-                key={p._id}
+                key={p.id || p._id || p.referenceId}
                 className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/70 text-xs"
               >
                 <div>

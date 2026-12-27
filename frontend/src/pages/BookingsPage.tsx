@@ -39,21 +39,30 @@ export default function BookingsPage() {
   const [cancelling, setCancelling] = useState(false);
 
   useEffect(() => {
+    let active = true;
     const fetchBookings = async () => {
       setLoading(true);
       try {
         const params = new URLSearchParams({ page: String(page), limit: "10" });
         if (statusFilter) params.set("status", statusFilter);
         const { data } = await api.get(`/bookings/user?${params.toString()}`);
+        if (!active) return;
         setBookings(data.bookings || []);
-        setPagination(data.pagination || { pages: 1, total: 0 });
+        const pg = data.pagination;
+        setPagination({
+          pages: pg?.totalPages ?? pg?.pages ?? 1,
+          total: pg?.total ?? 0,
+        });
       } catch (err) {
-        console.error("Failed to load bookings:", err);
+        if (active) console.error("Failed to load bookings:", err);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
     fetchBookings();
+    return () => {
+      active = false;
+    };
   }, [statusFilter, page]);
 
   const handleConfirmCancel = async () => {

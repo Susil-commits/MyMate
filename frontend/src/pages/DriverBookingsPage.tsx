@@ -63,10 +63,14 @@ export default function DriverBookingsPage() {
         if (statusFilter) params.set("status", statusFilter);
         const [bRes, sRes] = await Promise.all([
           api.get(`/bookings/driver?${params.toString()}`),
-          api.get("/corporate/driver/shifts").catch(() => ({ data: { shifts: [] } })),
+          api.get("/drivers/shifts").catch(() => ({ data: { shifts: [] } })),
         ]);
         setBookings(bRes.data.bookings || []);
-        setPagination(bRes.data.pagination || { pages: 1, total: 0 });
+        const pg = bRes.data.pagination;
+        setPagination({
+          pages: pg?.totalPages ?? pg?.pages ?? 1,
+          total: pg?.total ?? 0,
+        });
         setShifts(sRes.data?.shifts || []);
       } catch (err) {
         console.error("Failed to load driver bookings:", err);
@@ -85,7 +89,13 @@ export default function DriverBookingsPage() {
     }
     try {
       const { data } = await api.put(`/bookings/${bookingId}/status`, { status, otp });
-      setBookings((prev) => prev.map((b) => (b._id === bookingId ? data.booking : b)));
+      setBookings((prev) =>
+        prev.map((b) =>
+          b._id === bookingId
+            ? { ...b, ...data.booking, user: data.booking?.user ?? b.user }
+            : b
+        )
+      );
       toast.success(`Booking marked ${status}`);
       if (status === "ongoing") {
         setOtpTargetId(null);

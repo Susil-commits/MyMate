@@ -14,6 +14,7 @@ export default function TwoFactorSettings() {
   const [setupData, setSetupData] = useState<SetupData | null>(null);
   const [token, setToken] = useState("");
   const [disableCode, setDisableCode] = useState("");
+  const [disablePassword, setDisablePassword] = useState("");
   const [showDisableForm, setShowDisableForm] = useState(false);
 
   const handleGenerate = async () => {
@@ -50,15 +51,23 @@ export default function TwoFactorSettings() {
 
   const handleDisable = async (e: FormEvent) => {
     e.preventDefault();
+    if (!disablePassword) {
+      toast.error("Please enter your account password to disable 2FA");
+      return;
+    }
     if (!disableCode || disableCode.trim().length < 6) {
       toast.error("Please enter your current 6-digit authenticator code");
       return;
     }
     setLoading(true);
     try {
-      await api.post("/2fa/disable", { token: disableCode.trim() });
+      await api.post("/2fa/disable", {
+        password: disablePassword,
+        token: disableCode.trim(),
+      });
       toast.success("Two-Factor Authentication disabled");
       setDisableCode("");
+      setDisablePassword("");
       setShowDisableForm(false);
       await loadUser();
     } catch (err: any) {
@@ -117,12 +126,20 @@ export default function TwoFactorSettings() {
           className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3 max-w-sm"
         >
           <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-            Enter a current 6-digit authenticator code to disable 2FA
+            Confirm your password and current 6-digit authenticator code to disable 2FA
           </p>
+          <input
+            type="password"
+            value={disablePassword}
+            onChange={(e) => setDisablePassword(e.target.value)}
+            placeholder="Account password"
+            autoComplete="current-password"
+            className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white outline-none focus:border-rose-500"
+          />
           <input
             type="text"
             value={disableCode}
-            onChange={(e) => setDisableCode(e.target.value)}
+            onChange={(e) => setDisableCode(e.target.value.replace(/\D/g, ""))}
             placeholder="000000"
             maxLength={6}
             className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-center tracking-[0.4em] font-mono text-base font-bold text-slate-900 dark:text-white outline-none focus:border-rose-500"
@@ -140,6 +157,7 @@ export default function TwoFactorSettings() {
               onClick={() => {
                 setShowDisableForm(false);
                 setDisableCode("");
+                setDisablePassword("");
               }}
               className="px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-lg text-sm font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
             >

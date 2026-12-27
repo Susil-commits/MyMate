@@ -124,7 +124,7 @@ export default function DriverSearchPage() {
 
         setDrivers((prev) => (page === 1 ? data.drivers || [] : [...prev, ...(data.drivers || [])]));
         setPagination({
-          pages: data.pagination?.pages || 1,
+          pages: data.pagination?.totalPages ?? data.pagination?.pages ?? 1,
           total: data.pagination?.total || 0,
         });
       } catch (err) {

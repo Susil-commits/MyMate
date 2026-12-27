@@ -100,7 +100,7 @@ export default function DriverDashboard() {
           api.get("/bookings/driver/stats"),
           api.get("/bookings/driver?limit=5"),
           api.get("/drivers/wallet"),
-          api.get("/corporate/driver/shifts").catch(() => ({ data: { shifts: [] } })),
+          api.get("/drivers/shifts").catch(() => ({ data: { shifts: [] } })),
         ]);
         if (!active) return;
         setStats(statsRes.data);
@@ -120,7 +120,7 @@ export default function DriverDashboard() {
 
     const onShiftEvent = () => {
       api
-        .get("/corporate/driver/shifts")
+        .get("/drivers/shifts")
         .then(({ data }) => {
           if (active) setShifts(data?.shifts || []);
         })

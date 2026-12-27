@@ -76,7 +76,12 @@ export default function AdminDriversPage() {
         if (!active) return;
         const payload = data?.data || data;
         setDrivers(payload?.drivers || []);
-        setPagination(payload?.pagination || { page: 1, pages: 1, total: 0 });
+        const pg = payload?.pagination;
+        setPagination({
+          page: pg?.page ?? page,
+          pages: pg?.totalPages ?? pg?.pages ?? 1,
+          total: pg?.total ?? 0,
+        });
       } catch (err) {
         if (active) console.error(err);
       } finally {

@@ -52,7 +52,12 @@ export default function AdminBookingsPage() {
         if (!active) return;
         const payload = data?.data || data;
         setBookings(payload?.bookings || []);
-        setPagination(payload?.pagination || { page: 1, pages: 1, total: 0 });
+        const pg = payload?.pagination;
+        setPagination({
+          page: pg?.page ?? page,
+          pages: pg?.totalPages ?? pg?.pages ?? 1,
+          total: pg?.total ?? 0,
+        });
       } catch (err) {
         if (active) console.error(err);
       } finally {
@@ -69,7 +74,18 @@ export default function AdminBookingsPage() {
     setActionLoading(`${bookingId}-${status}`);
     try {
       const { data } = await api.put(`/bookings/${bookingId}/status`, { status });
-      setBookings((prev) => prev.map((b) => (b._id === bookingId ? data.booking : b)));
+      setBookings((prev) =>
+        prev.map((b) =>
+          b._id === bookingId
+            ? {
+                ...b,
+                ...data.booking,
+                user: data.booking?.user ?? b.user,
+                driver: data.booking?.driver ?? b.driver,
+              }
+            : b
+        )
+      );
       toast.success(`Booking marked ${status}`);
     } catch (err: any) {
       toast.error(err.response?.data?.message || "Failed to update");
