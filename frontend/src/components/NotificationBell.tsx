@@ -49,7 +49,17 @@ export default function NotificationBell() {
 
   useEffect(() => {
     fetchNotifications();
-    const interval = setInterval(fetchNotifications, 45000);
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        fetchNotifications();
+      }
+    }, 45000);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        fetchNotifications();
+      }
+    };
 
     const onRealtimeNotif = (e: Event) => {
       const detail = (e as CustomEvent).detail;
@@ -57,22 +67,32 @@ export default function NotificationBell() {
         fetchNotifications();
         return;
       }
+      const rawLink = typeof detail.link === "string" ? detail.link : "";
+      const safeLink = rawLink.startsWith("/") ? rawLink : "#";
+      const notifId = detail._id || `ws_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const normalized: NotificationItem = {
-        _id: detail._id || `ws_${Date.now()}`,
+        _id: notifId,
         type: detail.type || "system",
         title: detail.title || "Notification",
         message: detail.message || detail.body || "",
         read: false,
-        link: detail.link || "#",
+        link: safeLink,
         createdAt: detail.createdAt || new Date().toISOString(),
       };
-      setNotifications((prev) => [normalized, ...prev].slice(0, 8));
-      setUnreadCount((c) => c + 1);
+      setNotifications((prev) => {
+        if (detail._id && prev.some((item) => item._id === detail._id)) {
+          return prev;
+        }
+        setUnreadCount((c) => c + 1);
+        return [normalized, ...prev].slice(0, 8);
+      });
     };
 
+    document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("mymate:notification", onRealtimeNotif);
     return () => {
       clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("mymate:notification", onRealtimeNotif);
     };
   }, [fetchNotifications]);

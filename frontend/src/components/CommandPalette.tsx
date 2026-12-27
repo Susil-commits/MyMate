@@ -44,11 +44,11 @@ export default function CommandPalette(): React.ReactElement | null {
   }, []);
 
   useEffect(() => {
-    if (open) {
-      setQuery("");
-      setSelectedIndex(0);
-      setTimeout(() => inputRef.current?.focus(), 10);
-    }
+    if (!open) return;
+    setQuery("");
+    setSelectedIndex(0);
+    const timer = setTimeout(() => inputRef.current?.focus(), 10);
+    return () => clearTimeout(timer);
   }, [open]);
 
   const commands = useMemo<CommandItem[]>(() => {

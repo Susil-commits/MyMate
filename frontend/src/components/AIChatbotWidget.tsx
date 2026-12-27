@@ -113,10 +113,10 @@ export default function AIChatbotWidget() {
   }, [messages, loading]);
 
   useEffect(() => {
-    if (isOpen) {
-      setUnreadCount(0);
-      setTimeout(() => inputRef.current?.focus(), 150);
-    }
+    if (!isOpen) return;
+    setUnreadCount(0);
+    const timer = setTimeout(() => inputRef.current?.focus(), 150);
+    return () => clearTimeout(timer);
   }, [isOpen]);
 
   // Dispatch user message to AI backend

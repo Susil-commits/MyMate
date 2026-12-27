@@ -86,11 +86,15 @@ function PaymentForm({ bookingId, amount, onSuccess, onCancel }: PaymentFormProp
         order_id: data.orderId,
         handler: async (response: any) => {
           try {
-            await api.post("/payments/verify", {
-              razorpay_order_id: response.razorpay_order_id,
-              razorpay_payment_id: response.razorpay_payment_id,
-              razorpay_signature: response.razorpay_signature,
-            });
+            await api.post(
+              "/payments/verify",
+              {
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_signature: response.razorpay_signature,
+              },
+              { headers: { "Idempotency-Key": newIdempotencyKey() } }
+            );
             toast.success("Payment verified and escrowed");
             onSuccess();
           } catch (err: any) {
@@ -265,7 +269,7 @@ export default function BookingDetailPage() {
   }, [id, socket]);
 
   useEffect(() => {
-    let watchId: number;
+    let watchId: number | null = null;
     if (role === "driver" && booking?.status === "ongoing" && socket) {
       if ("geolocation" in navigator) {
         watchId = navigator.geolocation.watchPosition(
@@ -283,7 +287,7 @@ export default function BookingDetailPage() {
       }
     }
     return () => {
-      if (watchId) navigator.geolocation.clearWatch(watchId);
+      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
     };
   }, [role, booking?.status, socket, id]);
 
@@ -390,7 +394,11 @@ export default function BookingDetailPage() {
   const downloadBlobFile = async (endpoint: string, filename: string) => {
     try {
       const response = await api.get(endpoint, { responseType: "blob" });
-      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const contentType = response.headers?.["content-type"];
+      const blob = contentType
+        ? new Blob([response.data], { type: String(contentType) })
+        : new Blob([response.data]);
+      const url = window.URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
       link.setAttribute("download", filename);

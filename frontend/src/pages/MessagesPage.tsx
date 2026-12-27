@@ -57,8 +57,19 @@ export default function MessagesPage() {
   const [isTyping, setIsTyping] = useState(false);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const activeConvRef = useRef<string | undefined>(conversationId);
+  activeConvRef.current = conversationId;
 
   const { socket, isConnected } = useSocket() || {};
+
+  useEffect(() => {
+    return () => {
+      if (typingTimeoutRef.current) {
+        clearTimeout(typingTimeoutRef.current);
+        typingTimeoutRef.current = null;
+      }
+    };
+  }, [conversationId]);
 
   useEffect(() => {
     let active = true;
@@ -132,7 +143,14 @@ export default function MessagesPage() {
 
       setConversations((prev) => {
         const idx = prev.findIndex((c) => c._id === msg.conversation);
-        if (idx === -1) return prev;
+        if (idx === -1) {
+          // Newly initiated conversation arrived over WebSocket — refresh thread list
+          api
+            .get("/messages/conversations")
+            .then(({ data }) => setConversations(data.conversations || []))
+            .catch(() => {});
+          return prev;
+        }
         const updated = [...prev];
         updated[idx] = {
           ...updated[idx],
@@ -180,15 +198,19 @@ export default function MessagesPage() {
     e.preventDefault();
     if (!text.trim() || sending || !conversationId) return;
     setSending(true);
+    const targetConvId = conversationId;
     try {
-      const { data } = await api.post("/messages", { conversationId, text: text.trim() });
+      const { data } = await api.post("/messages", { conversationId: targetConvId, text: text.trim() });
       const sentMsg: MessageItem = data.message;
-      setMessages((prev) =>
-        prev.some((existing) => existing._id === sentMsg._id) ? prev : [...prev, sentMsg]
-      );
+      if (activeConvRef.current === targetConvId) {
+        setMessages((prev) =>
+          prev.some((existing) => existing._id === sentMsg._id) ? prev : [...prev, sentMsg]
+        );
+        setText("");
+      }
       setConversations((prev) =>
         prev.map((c) =>
-          c._id === conversationId
+          c._id === targetConvId
             ? {
                 ...c,
                 lastMessage: sentMsg.text,
@@ -199,8 +221,7 @@ export default function MessagesPage() {
             : c
         )
       );
-      setText("");
-      if (socket) socket.emit("typing_stop", { conversationId });
+      if (socket) socket.emit("typing_stop", { conversationId: targetConvId });
     } catch (err: any) {
       toast.error(err.response?.data?.message || "Failed to send message");
     } finally {
