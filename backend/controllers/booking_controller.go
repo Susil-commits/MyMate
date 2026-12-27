@@ -3,12 +3,14 @@ package controllers
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"mymate-backend/config"
@@ -59,6 +61,82 @@ type CreateBookingInput struct {
 	RecurringEndDate  string         `json:"recurringEndDate"`
 	OrganizationID    string         `json:"organizationId"`
 	CostCenter        string         `json:"costCenter"`
+}
+
+const (
+	maxStartOTPAttempts = 5
+	startOTPLockWindow  = 10 * time.Minute
+)
+
+type otpAttemptEntry struct {
+	count     int
+	expiresAt time.Time
+}
+
+var (
+	memOTPAttempts   = make(map[string]otpAttemptEntry)
+	memOTPAttemptsMu sync.Mutex
+)
+
+func isStartOTPLocked(ctx context.Context, bookingID string) bool {
+	key := "otp_fail:" + bookingID
+	if config.RedisClient != nil {
+		n, err := config.RedisClient.Get(ctx, key).Int()
+		if err == nil {
+			return n >= maxStartOTPAttempts
+		}
+	}
+	memOTPAttemptsMu.Lock()
+	defer memOTPAttemptsMu.Unlock()
+	entry, ok := memOTPAttempts[bookingID]
+	if !ok {
+		return false
+	}
+	if time.Now().After(entry.expiresAt) {
+		delete(memOTPAttempts, bookingID)
+		return false
+	}
+	return entry.count >= maxStartOTPAttempts
+}
+
+func recordStartOTPFailure(ctx context.Context, bookingID string) int {
+	key := "otp_fail:" + bookingID
+	if config.RedisClient != nil {
+		const lua = `
+local c = redis.call("INCR", KEYS[1])
+if c == 1 then redis.call("EXPIRE", KEYS[1], tonumber(ARGV[1])) end
+return c
+`
+		if n, err := config.RedisClient.Eval(ctx, lua, []string{key}, int64(startOTPLockWindow.Seconds())).Int(); err == nil {
+			return n
+		}
+	}
+	memOTPAttemptsMu.Lock()
+	defer memOTPAttemptsMu.Unlock()
+	now := time.Now()
+	if len(memOTPAttempts) > 5000 {
+		for k, v := range memOTPAttempts {
+			if now.After(v.expiresAt) {
+				delete(memOTPAttempts, k)
+			}
+		}
+	}
+	entry := memOTPAttempts[bookingID]
+	if now.After(entry.expiresAt) {
+		entry = otpAttemptEntry{count: 0, expiresAt: now.Add(startOTPLockWindow)}
+	}
+	entry.count++
+	memOTPAttempts[bookingID] = entry
+	return entry.count
+}
+
+func clearStartOTPFailures(ctx context.Context, bookingID string) {
+	if config.RedisClient != nil {
+		_ = config.RedisClient.Del(ctx, "otp_fail:"+bookingID).Err()
+	}
+	memOTPAttemptsMu.Lock()
+	delete(memOTPAttempts, bookingID)
+	memOTPAttemptsMu.Unlock()
 }
 
 func generateStartOTP() string {
@@ -863,12 +941,27 @@ func UpdateBookingStatus(c *gin.Context) {
 		return
 	}
 
-	// Require Start OTP verification when driver starts the trip
+	// Require Start OTP verification with brute-force lockout when driver starts the trip
 	if role == "driver" && currentStatus == "accepted" && newStatus == "ongoing" && booking.StartOTP != "" {
-		if strings.TrimSpace(body.OTP) != booking.StartOTP {
-			c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid or missing 4-digit Start OTP from passenger"})
+		bHex := booking.ID.Hex()
+		if isStartOTPLocked(ctx, bHex) {
+			c.JSON(http.StatusTooManyRequests, gin.H{"message": "Too many incorrect Start OTP attempts. Please try again in 10 minutes."})
 			return
 		}
+		provided := strings.TrimSpace(body.OTP)
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(booking.StartOTP)) != 1 {
+			attempts := recordStartOTPFailure(ctx, bHex)
+			if attempts >= maxStartOTPAttempts {
+				c.JSON(http.StatusTooManyRequests, gin.H{"message": "Too many incorrect Start OTP attempts. Please try again in 10 minutes."})
+				return
+			}
+			c.JSON(http.StatusBadRequest, gin.H{
+				"message":           "Invalid or missing 4-digit Start OTP from passenger",
+				"remainingAttempts": maxStartOTPAttempts - attempts,
+			})
+			return
+		}
+		clearStartOTPFailures(ctx, bHex)
 	}
 
 	now := time.Now()

@@ -88,7 +88,7 @@ func TestParseIntDefault(t *testing.T) {
 
 func TestBuildPagination_ZeroLimitSafe(t *testing.T) {
 	p := utils.BuildPagination(10, 0, 0)
-	if p.Limit != 1 || p.Page != 1 || p.TotalPages != 10 {
+	if p.Limit != 1 || p.Page != 1 || p.TotalPages != 10 || p.Pages != 10 {
 		t.Fatalf("unexpected pagination for zero limit/page: %+v", p)
 	}
 }

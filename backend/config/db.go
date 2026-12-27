@@ -132,6 +132,14 @@ func initIndexes(db *mongo.Database) {
 		},
 		{
 			Keys: bson.D{
+				{Key: "kycStatus", Value: 1},
+				{Key: "profileCompleted", Value: 1},
+				{Key: "deletedAt", Value: 1},
+				{Key: "updatedAt", Value: -1},
+			},
+		},
+		{
+			Keys: bson.D{
 				{Key: "locality", Value: 1},
 				{Key: "availability", Value: 1},
 			},
@@ -171,6 +179,10 @@ func initIndexes(db *mongo.Database) {
 		},
 		{
 			Keys: bson.D{{Key: "paymentStatus", Value: 1}, {Key: "createdAt", Value: -1}},
+		},
+		{
+			Keys:    bson.D{{Key: "organizationId", Value: 1}, {Key: "createdAt", Value: -1}},
+			Options: options.Index().SetSparse(true),
 		},
 	})
 

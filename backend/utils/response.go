@@ -8,6 +8,7 @@ import (
 type Pagination struct {
 	Total       int64 `json:"total"`
 	Page        int   `json:"page"`
+	Pages       int   `json:"pages"`
 	Limit       int   `json:"limit"`
 	TotalPages  int   `json:"totalPages"`
 	HasNextPage bool  `json:"hasNextPage"`
@@ -29,6 +30,7 @@ func BuildPagination(total int64, page, limit int) Pagination {
 	return Pagination{
 		Total:       total,
 		Page:        page,
+		Pages:       totalPages,
 		Limit:       limit,
 		TotalPages:  totalPages,
 		HasNextPage: page < totalPages,

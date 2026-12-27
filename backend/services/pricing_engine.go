@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"sync"
 	"time"
 
 	"mymate-backend/config"
@@ -27,14 +28,29 @@ func getSupplyDemandCounts(ctx context.Context) (int64, int64, bool) {
 		}
 	}
 
-	activeDrivers, err1 := config.DB.Collection("drivers").CountDocuments(ctx, bson.D{
-		{Key: "isActive", Value: true},
-		{Key: "kycStatus", Value: "approved"},
-		{Key: "deletedAt", Value: nil},
-	})
-	activeBookings, err2 := config.DB.Collection("bookings").CountDocuments(ctx, bson.D{
-		{Key: "status", Value: bson.D{{Key: "$in", Value: bson.A{"pending", "ongoing", "accepted"}}}},
-	})
+	var (
+		activeDrivers  int64
+		activeBookings int64
+		err1           error
+		err2           error
+		wg             sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		activeDrivers, err1 = config.DB.Collection("drivers").CountDocuments(ctx, bson.D{
+			{Key: "isActive", Value: true},
+			{Key: "kycStatus", Value: "approved"},
+			{Key: "deletedAt", Value: nil},
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		activeBookings, err2 = config.DB.Collection("bookings").CountDocuments(ctx, bson.D{
+			{Key: "status", Value: bson.D{{Key: "$in", Value: bson.A{"pending", "ongoing", "accepted"}}}},
+		})
+	}()
+	wg.Wait()
 	if err1 != nil || err2 != nil {
 		return 0, 0, false
 	}

@@ -844,6 +844,7 @@ func VerifyWebhook(c *gin.Context) {
 				Entity struct {
 					ID      string `json:"id"`
 					OrderID string `json:"order_id"`
+					Amount  int64  `json:"amount"`
 				} `json:"entity"`
 			} `json:"payment"`
 		} `json:"payload"`
@@ -874,6 +875,15 @@ func VerifyWebhook(c *gin.Context) {
 
 		if payment.Status == "completed" {
 			c.JSON(http.StatusOK, gin.H{"received": true, "status": "ok", "message": "Already reconciled"})
+			return
+		}
+
+		// Verify captured amount matches expected server-side order amount (when Razorpay includes it)
+		capturedPaise := event.Payload.Payment.Entity.Amount
+		expectedPaise := int64(math.Round(payment.Amount * 100))
+		if capturedPaise > 0 && expectedPaise > 0 && capturedPaise != expectedPaise {
+			telemetry.LogError("CRITICAL: Razorpay webhook amount mismatch", fmt.Errorf("expected %d paise, got %d paise", expectedPaise, capturedPaise), "orderId", orderID, "paymentId", paymentID)
+			c.JSON(http.StatusBadRequest, gin.H{"received": false, "message": "Captured payment amount mismatch"})
 			return
 		}
 

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mymate-backend/config"
@@ -398,40 +399,57 @@ func GetPublicStats(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	driverCount, _ := config.DB.Collection("drivers").CountDocuments(ctx, bson.M{
-		"kycStatus": "approved", "isActive": true, "deletedAt": nil,
-	})
-	tripCount, _ := config.DB.Collection("bookings").CountDocuments(ctx, bson.M{
-		"status": "completed",
-	})
-
-	var cities []string
-	_ = config.DB.Collection("drivers").Distinct(ctx, "locality", bson.M{
-		"kycStatus": "approved", "isActive": true, "locality": bson.M{"$ne": ""}, "deletedAt": nil,
-	}).Decode(&cities)
-
-	var avgRating float64
-	pipeline := mongo.Pipeline{
-		bson.D{{Key: "$match", Value: bson.D{
-			{Key: "kycStatus", Value: "approved"},
-			{Key: "isActive", Value: true},
-			{Key: "deletedAt", Value: nil},
-		}}},
-		bson.D{{Key: "$group", Value: bson.D{
-			{Key: "_id", Value: nil},
-			{Key: "avgRating", Value: bson.D{{Key: "$avg", Value: "$averageRating"}}},
-		}}},
-	}
-	aggCursor, err := config.DB.Collection("drivers").Aggregate(ctx, pipeline)
-	if err == nil {
-		defer aggCursor.Close(ctx)
-		var aggRes []struct {
-			AvgRating float64 `bson:"avgRating"`
+	var (
+		driverCount int64
+		tripCount   int64
+		cities      []string
+		avgRating   float64
+		wg          sync.WaitGroup
+	)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		driverCount, _ = config.DB.Collection("drivers").CountDocuments(ctx, bson.M{
+			"kycStatus": "approved", "isActive": true, "deletedAt": nil,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		tripCount, _ = config.DB.Collection("bookings").CountDocuments(ctx, bson.M{
+			"status": "completed",
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		_ = config.DB.Collection("drivers").Distinct(ctx, "locality", bson.M{
+			"kycStatus": "approved", "isActive": true, "locality": bson.M{"$ne": ""}, "deletedAt": nil,
+		}).Decode(&cities)
+	}()
+	go func() {
+		defer wg.Done()
+		pipeline := mongo.Pipeline{
+			bson.D{{Key: "$match", Value: bson.D{
+				{Key: "kycStatus", Value: "approved"},
+				{Key: "isActive", Value: true},
+				{Key: "deletedAt", Value: nil},
+			}}},
+			bson.D{{Key: "$group", Value: bson.D{
+				{Key: "_id", Value: nil},
+				{Key: "avgRating", Value: bson.D{{Key: "$avg", Value: "$averageRating"}}},
+			}}},
 		}
-		if aggCursor.All(ctx, &aggRes) == nil && len(aggRes) > 0 {
-			avgRating = math.Round(aggRes[0].AvgRating*10) / 10
+		aggCursor, err := config.DB.Collection("drivers").Aggregate(ctx, pipeline)
+		if err == nil {
+			defer aggCursor.Close(ctx)
+			var aggRes []struct {
+				AvgRating float64 `bson:"avgRating"`
+			}
+			if aggCursor.All(ctx, &aggRes) == nil && len(aggRes) > 0 {
+				avgRating = math.Round(aggRes[0].AvgRating*10) / 10
+			}
 		}
-	}
+	}()
+	wg.Wait()
 
 	c.JSON(http.StatusOK, gin.H{
 		"driverCount":      driverCount,
@@ -445,6 +463,10 @@ func GetPublicStats(c *gin.Context) {
 
 // GET /api/v1/drivers/:id
 func GetDriverByID(c *gin.Context) {
+	if config.DB == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"message": "Database is not connected"})
+		return
+	}
 	idStr := c.Param("id")
 	objID, err := bson.ObjectIDFromHex(idStr)
 	if err != nil {
