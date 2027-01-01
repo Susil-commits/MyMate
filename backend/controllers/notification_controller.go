@@ -61,7 +61,11 @@ func GetNotifications(c *gin.Context) {
 	}
 
 	unreadFilter := bson.M{"user": userOID, "userModel": me, "read": false}
-	unreadCount, _ := config.GetCollection("notifications").CountDocuments(ctx, unreadFilter)
+	unreadCount, err := config.GetCollection("notifications").CountDocuments(ctx, unreadFilter)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to count unread notifications"})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"notifications": notifications,
@@ -86,10 +90,13 @@ func MarkAsRead(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, _ = config.GetCollection("notifications").UpdateMany(ctx,
+	if _, err := config.GetCollection("notifications").UpdateMany(ctx,
 		bson.M{"user": userOID, "userModel": me, "read": false},
 		bson.M{"$set": bson.M{"read": true, "updatedAt": time.Now()}},
-	)
+	); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to mark notifications as read"})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "All notifications marked as read"})
 }
@@ -117,10 +124,13 @@ func MarkOneAsRead(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, _ = config.GetCollection("notifications").UpdateOne(ctx,
+	if _, err := config.GetCollection("notifications").UpdateOne(ctx,
 		bson.M{"_id": notifOID, "user": userOID, "userModel": me},
 		bson.M{"$set": bson.M{"read": true, "updatedAt": time.Now()}},
-	)
+	); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to mark notification as read"})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Notification marked as read"})
 }

@@ -2,11 +2,13 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 
 	"mymate-backend/config"
 	"mymate-backend/models"
@@ -98,8 +100,11 @@ func AddFavorite(c *gin.Context) {
 
 	_, err = config.GetCollection("favorites").InsertOne(ctx, fav)
 	if err != nil {
-		// Unique key constraint violation: already saved
-		c.JSON(http.StatusOK, gin.H{"message": "Already saved"})
+		if mongo.IsDuplicateKeyError(err) {
+			c.JSON(http.StatusOK, gin.H{"message": "Already saved"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to save favorite"})
 		return
 	}
 
@@ -120,7 +125,10 @@ func RemoveFavorite(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, _ = config.GetCollection("favorites").DeleteOne(ctx, bson.M{"user": userOID, "driver": driverOID})
+	if _, err := config.GetCollection("favorites").DeleteOne(ctx, bson.M{"user": userOID, "driver": driverOID}); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to remove favorite"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"message": "Removed from favorites"})
 }
 
@@ -140,6 +148,10 @@ func CheckFavorite(c *gin.Context) {
 
 	var fav models.Favorite
 	err = config.GetCollection("favorites").FindOne(ctx, bson.M{"user": userOID, "driver": driverOID}).Decode(&fav)
+	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to check favorite status"})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{"isFavorited": err == nil})
 }

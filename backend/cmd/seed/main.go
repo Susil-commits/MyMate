@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"time"
 
 	"mymate-backend/config"
@@ -43,7 +44,18 @@ func main() {
 	if err == nil {
 		fmt.Printf("Admin account already exists: %s\n", adminEmail)
 	} else {
-		hash, _ := bcrypt.GenerateFromPassword([]byte("adminpassword123"), bcrypt.DefaultCost)
+		adminPassword := os.Getenv("SEED_ADMIN_PASSWORD")
+		if adminPassword == "" {
+			if os.Getenv("APP_ENV") == "production" {
+				log.Fatal("SEED_ADMIN_PASSWORD must be set when seeding in production")
+			}
+			adminPassword = "adminpassword123"
+			fmt.Println("Warning: using default dev admin password (set SEED_ADMIN_PASSWORD to override)")
+		}
+		hash, err := bcrypt.GenerateFromPassword([]byte(adminPassword), bcrypt.DefaultCost)
+		if err != nil {
+			log.Fatalf("Failed to hash admin password: %v", err)
+		}
 		newAdmin := models.Admin{
 			ID:        bson.NewObjectID(),
 			Email:     adminEmail,
@@ -52,11 +64,11 @@ func main() {
 			CreatedAt: time.Now(),
 			UpdatedAt: time.Now(),
 		}
-		_, err := adminColl.InsertOne(ctx, newAdmin)
+		_, err = adminColl.InsertOne(ctx, newAdmin)
 		if err != nil {
 			log.Fatalf("Failed to create admin: %v", err)
 		}
-		fmt.Printf("Default admin created: %s (password: adminpassword123)\n", adminEmail)
+		fmt.Printf("Admin account created: %s\n", adminEmail)
 	}
 
 	// Seed Sample Drivers if drivers collection is empty
@@ -64,7 +76,10 @@ func main() {
 	driverCount, _ := driverColl.CountDocuments(ctx, bson.M{})
 	if driverCount == 0 {
 		fmt.Println("Drivers collection is empty. Seeding verified sample drivers...")
-		pwdHash, _ := bcrypt.GenerateFromPassword([]byte("password123"), bcrypt.DefaultCost)
+		pwdHash, err := bcrypt.GenerateFromPassword([]byte("password123"), bcrypt.DefaultCost)
+		if err != nil {
+			log.Fatalf("Failed to hash sample driver password: %v", err)
+		}
 
 		sampleDrivers := []models.Driver{
 			{

@@ -18,6 +18,27 @@ func escapeICSText(s string) string {
 	return s
 }
 
+func escapeICSParam(s string) string {
+	s = strings.ReplaceAll(s, "\r", "")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, `"`, `'`)
+	if strings.ContainsAny(s, ";:,") {
+		return `"` + s + `"`
+	}
+	return s
+}
+
+func icsEventStatus(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "cancelled", "rejected":
+		return "CANCELLED"
+	case "pending":
+		return "TENTATIVE"
+	default:
+		return "CONFIRMED"
+	}
+}
+
 func GenerateICS(booking *models.Booking, user *models.User, driver *models.Driver) string {
 	formatICSTime := func(t time.Time) string {
 		return t.UTC().Format("20060102T150405Z")
@@ -25,7 +46,7 @@ func GenerateICS(booking *models.Booking, user *models.User, driver *models.Driv
 
 	start := booking.StartDate
 	end := start.Add(1 * time.Hour)
-	if booking.EndDate != nil && !booking.EndDate.IsZero() {
+	if booking.EndDate != nil && !booking.EndDate.IsZero() && booking.EndDate.After(start) {
 		end = *booking.EndDate
 	}
 
@@ -53,6 +74,18 @@ func GenerateICS(booking *models.Booking, user *models.User, driver *models.Driv
 
 	uid := fmt.Sprintf("booking-%s@mymate.com", booking.ID.Hex())
 	now := formatICSTime(time.Now())
+	cleanUserEmail := strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == ' ' {
+			return -1
+		}
+		return r
+	}, userEmail)
+	cleanDriverEmail := strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == ' ' {
+			return -1
+		}
+		return r
+	}, driverEmail)
 
 	lines := []string{
 		"BEGIN:VCALENDAR",
@@ -68,10 +101,10 @@ func GenerateICS(booking *models.Booking, user *models.User, driver *models.Driv
 		fmt.Sprintf("SUMMARY:MyMate Booking with %s", escapeICSText(driverName)),
 		fmt.Sprintf("DESCRIPTION:Booking ID: %s\\nPickup: %s\\nDrop: %s\\nPurpose: %s", booking.ID.Hex(), escapeICSText(booking.PickupLocation), escapeICSText(booking.DropLocation), escapeICSText(booking.Purpose)),
 		fmt.Sprintf("LOCATION:%s", escapeICSText(booking.PickupLocation)),
-		"STATUS:CONFIRMED",
+		fmt.Sprintf("STATUS:%s", icsEventStatus(booking.Status)),
 		"ORGANIZER;CN=MyMate:mailto:noreply@mymate.com",
-		fmt.Sprintf("ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=%s:mailto:%s", escapeICSText(userName), escapeICSText(userEmail)),
-		fmt.Sprintf("ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=%s:mailto:%s", escapeICSText(driverName), escapeICSText(driverEmail)),
+		fmt.Sprintf("ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=%s:mailto:%s", escapeICSParam(userName), cleanUserEmail),
+		fmt.Sprintf("ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=%s:mailto:%s", escapeICSParam(driverName), cleanDriverEmail),
 		"END:VEVENT",
 		"END:VCALENDAR",
 	}

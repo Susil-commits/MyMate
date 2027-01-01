@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // GET /api/v1/users/profile
@@ -31,7 +32,15 @@ func UpdateUserProfile(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"message": "Unauthorized"})
 		return
 	}
-	user := userObj.(*models.User)
+	user, ok := userObj.(*models.User)
+	if !ok || user == nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"message": "Unauthorized"})
+		return
+	}
+	if config.DB == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"message": "Database is not connected"})
+		return
+	}
 
 	var name, phone, locality string
 	if strings.Contains(c.ContentType(), "application/json") {
@@ -114,7 +123,17 @@ func ChangePassword(c *gin.Context) {
 		return
 	}
 
-	role, _ := c.Get("userRole")
+	if config.DB == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"message": "Database is not connected"})
+		return
+	}
+
+	roleVal, _ := c.Get("userRole")
+	role, _ := roleVal.(string)
+	if role != "user" && role != "driver" {
+		c.JSON(http.StatusForbidden, gin.H{"message": "Password change is not supported for this account role"})
+		return
+	}
 	userID, _ := c.Get("userID")
 
 	collection := "users"
@@ -149,23 +168,32 @@ func ChangePassword(c *gin.Context) {
 		return
 	}
 
-	newTokenVersion := account.TokenVersion + 1
-	_, err = config.DB.Collection(collection).UpdateOne(ctx,
+	var updated struct {
+		TokenVersion int `bson:"tokenVersion"`
+	}
+	err = config.DB.Collection(collection).FindOneAndUpdate(ctx,
 		bson.D{{Key: "_id", Value: userID}},
 		bson.D{
 			{Key: "$set", Value: bson.D{
 				{Key: "password", Value: hashedNewPassword},
-				{Key: "tokenVersion", Value: newTokenVersion},
 				{Key: "updatedAt", Value: time.Now()},
 			}},
+			{Key: "$inc", Value: bson.D{
+				{Key: "tokenVersion", Value: 1},
+			}},
 		},
-	)
+		options.FindOneAndUpdate().SetReturnDocument(options.After),
+	).Decode(&updated)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to update password"})
 		return
 	}
 
-	token, _ := utils.GenerateToken(account.ID, role.(string), newTokenVersion)
+	token, err := utils.GenerateToken(account.ID, role, updated.TokenVersion)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Password changed, but session refresh failed. Please log in again."})
+		return
+	}
 	utils.SetTokenCookie(c, token)
 
 	c.JSON(http.StatusOK, gin.H{

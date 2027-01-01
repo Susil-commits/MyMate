@@ -1,4 +1,4 @@
-package utils_test
+package utils
 
 import (
 	"strings"
@@ -6,49 +6,47 @@ import (
 	"time"
 
 	"mymate-backend/models"
-	"mymate-backend/utils"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-func TestGenerateICS(t *testing.T) {
-	startTime := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
-	endTime := startTime.Add(4 * time.Hour)
+func TestGenerateICS_StatusAndSanitization(t *testing.T) {
+	start := time.Date(2026, 5, 10, 9, 0, 0, 0, time.UTC)
+	earlier := start.Add(-2 * time.Hour)
 
 	booking := &models.Booking{
 		ID:             bson.NewObjectID(),
-		PickupLocation: "Marine Drive, Mumbai",
-		DropLocation:   "Bandra Kurla Complex, Mumbai",
-		StartDate:      startTime,
-		EndDate:        &endTime,
-		Purpose:        "Business Conference",
-		Status:         "accepted",
+		StartDate:      start,
+		EndDate:        &earlier,
+		Status:         "cancelled",
+		PickupLocation: "Gate 1, Terminal 3\r\nSTATUS:CONFIRMED",
+		DropLocation:   "Cyber City; Tower B",
+		Purpose:        "Airport transfer",
 	}
-
 	user := &models.User{
-		Name:  "Test Customer",
-		Email: "customer@test.com",
+		Name:  `Asha; "VIP": Rider`,
+		Email: "asha@example.com\r\nBcc:evil@x.com",
 	}
 	driver := &models.Driver{
-		Name:  "Test Driver",
-		Email: "driver@test.com",
+		Name:  "Rajesh, Driver",
+		Email: "rajesh@example.com",
 	}
 
-	ics := utils.GenerateICS(booking, user, driver)
+	ics := GenerateICS(booking, user, driver)
 
-	if !strings.Contains(ics, "BEGIN:VCALENDAR") {
-		t.Errorf("Expected ICS to contain BEGIN:VCALENDAR")
+	if !strings.Contains(ics, "STATUS:CANCELLED\r\n") {
+		t.Fatalf("expected STATUS:CANCELLED, got:\n%s", ics)
 	}
-	if !strings.Contains(ics, "END:VCALENDAR") {
-		t.Errorf("Expected ICS to contain END:VCALENDAR")
+	if !strings.Contains(ics, "DTEND:20260510T100000Z\r\n") {
+		t.Fatalf("expected fallback DTEND +1h when EndDate < StartDate, got:\n%s", ics)
 	}
-	if !strings.Contains(ics, "SUMMARY:MyMate Booking with Test Driver") {
-		t.Errorf("Expected ICS to contain event summary")
+	if !strings.Contains(ics, `CN="Asha; 'VIP': Rider":mailto:asha@example.comBcc:evil@x.com`) {
+		t.Fatalf("expected quoted/sanitized CN and stripped CRLF email, got:\n%s", ics)
 	}
-	if !strings.Contains(ics, `LOCATION:Marine Drive\, Mumbai`) {
-		t.Errorf("Expected ICS to contain escaped location, got:\n%s", ics)
+	if !strings.Contains(ics, `CN="Rajesh, Driver":mailto:rajesh@example.com`) {
+		t.Fatalf("expected quoted driver CN, got:\n%s", ics)
 	}
-	if strings.Contains(ics, "\r\nEvil:") {
-		t.Errorf("Expected ICS to neutralize CRLF injection")
+	if strings.Contains(ics, "\r\nSTATUS:CONFIRMED\r\n") {
+		t.Fatalf("injected CRLF line should not appear in ICS output:\n%s", ics)
 	}
 }

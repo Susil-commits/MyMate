@@ -804,6 +804,11 @@ func GetDriverStats(c *gin.Context) {
 
 // GET /api/v1/bookings/:id
 func GetBookingByID(c *gin.Context) {
+	if config.DB == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"message": "Database is not connected"})
+		return
+	}
+
 	bObjID, err := bson.ObjectIDFromHex(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "Invalid booking ID"})
@@ -1077,11 +1082,13 @@ func UpdateBookingStatus(c *gin.Context) {
 		socket.EmitNotification(recipientID.Hex(), notif)
 	}
 
-	// Real-time Socket & Kafka broadcast (strip OTP if returned to driver)
+	// Real-time Socket & Kafka broadcast (always strip StartOTP from shared room broadcasts)
+	broadcastBooking := booking
+	broadcastBooking.StartOTP = ""
+	socket.EmitBookingUpdate(booking.ID.Hex(), broadcastBooking)
 	if role == "driver" {
 		booking.StartOTP = ""
 	}
-	socket.EmitBookingUpdate(booking.ID.Hex(), booking)
 	config.PublishKafkaEvent(config.TopicBookingStatusChanged, booking.ID.Hex(), gin.H{
 		"bookingId": booking.ID.Hex(),
 		"status":    booking.Status,

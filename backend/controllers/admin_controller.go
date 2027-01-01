@@ -977,9 +977,6 @@ func ExportBookingsCSV(c *gin.Context) {
 		return
 	}
 
-	c.Header("Content-Type", "text/csv; charset=utf-8")
-	c.Header("Content-Disposition", "attachment; filename=\"bookings.csv\"")
-
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -1042,8 +1039,9 @@ func ExportBookingsCSV(c *gin.Context) {
 		}
 	}
 
+	c.Header("Content-Type", "text/csv; charset=utf-8")
+	c.Header("Content-Disposition", "attachment; filename=\"bookings.csv\"")
 	writer := csv.NewWriter(c.Writer)
-	defer writer.Flush()
 
 	_ = writer.Write([]string{"ID", "User", "Driver", "HireType", "Status", "PaymentStatus", "AmountINR", "PickupLocation", "DropLocation", "CreatedAt"})
 	for _, b := range bookings {
