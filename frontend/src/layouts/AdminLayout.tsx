@@ -2,7 +2,6 @@ import React, { useEffect, useState } from "react";
 import { Outlet, Link, useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { HiShieldCheck, HiExclamationCircle, HiX } from "react-icons/hi";
-import NotificationBell from "../components/NotificationBell";
 import ThemeToggle from "../components/ThemeToggle";
 import { openCommandPalette } from "../components/CommandPalette";
 
@@ -77,7 +76,6 @@ export default function AdminLayout(): React.ReactElement {
                 </kbd>
               </button>
               <ThemeToggle />
-              <NotificationBell />
               <button
                 type="button"
                 onClick={handleLogout}

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, FormEvent } from "react";
+import { useState, useEffect, useCallback, useRef, FormEvent } from "react";
 import { Link } from "react-router-dom";
 import api from "../api/axios";
 import { useSocket } from "../context/SocketContext";
@@ -83,9 +83,18 @@ interface AuditLogEntry {
 
 type OpsTab = "sos" | "payouts" | "promos" | "audit";
 
+const formatLocalDateInput = (date: Date): string => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+};
+
 export default function AdminOperationsPage() {
   const { socket, isConnected } = useSocket() || {};
   const [activeTab, setActiveTab] = useState<OpsTab>("sos");
+  const incidentSeqRef = useRef(0);
+  const payoutSeqRef = useRef(0);
 
   // Incidents state
   const [incidents, setIncidents] = useState<Incident[]>([]);
@@ -109,7 +118,7 @@ export default function AdminOperationsPage() {
     code: "",
     discountPercentage: "15",
     maxDiscount: "250",
-    expiryDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+    expiryDate: formatLocalDateInput(new Date(Date.now() + 30 * 86400000)),
     usageLimit: "",
   });
 
@@ -119,32 +128,46 @@ export default function AdminOperationsPage() {
   const [auditQuery, setAuditQuery] = useState("");
 
   const fetchIncidents = useCallback(async () => {
+    const seq = ++incidentSeqRef.current;
     setLoadingIncidents(true);
     try {
       const qs = incidentFilter
         ? `?status=${encodeURIComponent(incidentFilter)}&limit=50`
         : "?limit=50";
       const { data } = await api.get(`/admin/incidents${qs}`);
-      setIncidents(data.incidents || []);
+      if (seq === incidentSeqRef.current) {
+        setIncidents(data.incidents || []);
+      }
     } catch {
-      toast.error("Failed to fetch emergency SOS incidents");
+      if (seq === incidentSeqRef.current) {
+        toast.error("Failed to fetch emergency SOS incidents");
+      }
     } finally {
-      setLoadingIncidents(false);
+      if (seq === incidentSeqRef.current) {
+        setLoadingIncidents(false);
+      }
     }
   }, [incidentFilter]);
 
   const fetchPayouts = useCallback(async () => {
+    const seq = ++payoutSeqRef.current;
     setLoadingPayouts(true);
     try {
       const qs = payoutFilter
         ? `?status=${encodeURIComponent(payoutFilter)}&limit=50`
         : "?limit=50";
       const { data } = await api.get(`/admin/payouts${qs}`);
-      setPayouts(data.payouts || []);
+      if (seq === payoutSeqRef.current) {
+        setPayouts(data.payouts || []);
+      }
     } catch {
-      toast.error("Failed to fetch driver payout queue");
+      if (seq === payoutSeqRef.current) {
+        toast.error("Failed to fetch driver payout queue");
+      }
     } finally {
-      setLoadingPayouts(false);
+      if (seq === payoutSeqRef.current) {
+        setLoadingPayouts(false);
+      }
     }
   }, [payoutFilter]);
 
@@ -256,7 +279,12 @@ export default function AdminOperationsPage() {
     const cleanCode = promoForm.code.trim().toUpperCase();
     const discountPct = Number(promoForm.discountPercentage);
     const maxDisc = Number(promoForm.maxDiscount);
-    const expiryIso = new Date(`${promoForm.expiryDate}T23:59:59Z`).toISOString();
+    const expiryObj = new Date(`${promoForm.expiryDate}T23:59:59Z`);
+    if (!promoForm.expiryDate || Number.isNaN(expiryObj.getTime())) {
+      toast.error("Please select a valid expiry date");
+      return;
+    }
+    const expiryIso = expiryObj.toISOString();
 
     if (!cleanCode) {
       toast.error("Promo code is required");
@@ -271,9 +299,15 @@ export default function AdminOperationsPage() {
       return;
     }
 
-    const parsedLimit = promoForm.usageLimit.trim()
-      ? Math.max(1, parseInt(promoForm.usageLimit.trim(), 10))
-      : null;
+    let parsedLimit: number | null = null;
+    if (promoForm.usageLimit.trim()) {
+      const n = Number(promoForm.usageLimit.trim());
+      if (!Number.isInteger(n) || n < 1) {
+        toast.error("Usage limit must be a positive whole number");
+        return;
+      }
+      parsedLimit = n;
+    }
 
     setCreatingPromo(true);
     try {
@@ -289,7 +323,7 @@ export default function AdminOperationsPage() {
         code: "",
         discountPercentage: "15",
         maxDiscount: "250",
-        expiryDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+        expiryDate: formatLocalDateInput(new Date(Date.now() + 30 * 86400000)),
         usageLimit: "",
       });
       fetchPromos();
@@ -491,7 +525,7 @@ export default function AdminOperationsPage() {
                         to={`/bookings/${inc.bookingId}`}
                         className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
                       >
-                        Inspect Trip #{inc.bookingId.slice(-6)}
+                        Inspect Trip #{(inc.bookingId || "").slice(-6)}
                       </Link>
                     </div>
 
@@ -776,7 +810,7 @@ export default function AdminOperationsPage() {
                 <input
                   type="date"
                   required
-                  min={new Date(Date.now() + 86400000).toISOString().slice(0, 10)}
+                  min={formatLocalDateInput(new Date(Date.now() + 86400000))}
                   value={promoForm.expiryDate}
                   onChange={(e) => setPromoForm((p) => ({ ...p, expiryDate: e.target.value }))}
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"

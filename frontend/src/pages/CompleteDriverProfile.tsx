@@ -109,7 +109,16 @@ export default function CompleteDriverProfile() {
             type="file"
             accept="image/*,.pdf"
             required={!user?.licenseImage?.url}
-            onChange={(e) => setLicenseFile(e.target.files?.[0] || null)}
+            onChange={(e) => {
+              const file = e.target.files?.[0] || null;
+              if (file && file.size > 5 * 1024 * 1024) {
+                toast.error("License document must be under 5MB");
+                e.target.value = "";
+                setLicenseFile(null);
+                return;
+              }
+              setLicenseFile(file);
+            }}
             className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-700 dark:text-slate-200 file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-emerald-50 file:text-emerald-700 dark:file:bg-emerald-950/60 dark:file:text-emerald-300 cursor-pointer"
           />
         </div>

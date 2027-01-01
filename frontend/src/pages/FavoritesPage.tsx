@@ -24,13 +24,32 @@ interface FavoriteDriver {
 export default function FavoritesPage() {
   const [favorites, setFavorites] = useState<FavoriteDriver[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const loadFavorites = (isActive?: () => boolean) => {
+    setLoading(true);
+    setError(null);
     api
       .get("/favorites")
-      .then(({ data }) => setFavorites(data.favorites || []))
-      .catch(() => {})
-      .finally(() => setLoading(false));
+      .then(({ data }) => {
+        if (!isActive || isActive()) setFavorites(data.favorites || []);
+      })
+      .catch((err: any) => {
+        if (!isActive || isActive()) {
+          setError(err?.response?.data?.message || "Failed to load saved chauffeurs");
+        }
+      })
+      .finally(() => {
+        if (!isActive || isActive()) setLoading(false);
+      });
+  };
+
+  useEffect(() => {
+    let active = true;
+    loadFavorites(() => active);
+    return () => {
+      active = false;
+    };
   }, []);
 
   return (
@@ -49,6 +68,17 @@ export default function FavoritesPage() {
 
       {loading ? (
         <SkeletonList count={6} />
+      ) : error ? (
+        <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 rounded-2xl p-6 text-center space-y-3">
+          <p className="text-sm font-semibold text-rose-800 dark:text-rose-200">{error}</p>
+          <button
+            type="button"
+            onClick={() => loadFavorites()}
+            className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
       ) : favorites.length === 0 ? (
         <EmptyState
           icon={<FaHeart className="w-6 h-6 text-rose-500" />}

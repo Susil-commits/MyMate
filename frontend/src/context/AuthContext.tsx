@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import api, { ensureCsrfToken, clearCsrfTokenCache } from "../api/axios";
 
 export type UserRole = "user" | "driver" | "admin";
@@ -167,13 +167,16 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const [role, setRole] = useState<UserRole | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [needsProfileCompletion, setNeedsProfileCompletion] = useState<boolean>(false);
+  const authSeqRef = useRef(0);
 
   const loadUser = useCallback(async (): Promise<void> => {
+    const seq = ++authSeqRef.current;
     try {
       const { data } = await api.get<{
         user: AuthUser | null;
         role: UserRole | null;
       }>("/auth/me");
+      if (seq !== authSeqRef.current) return;
       setUser(data.user);
       setRole(data.role);
       setNeedsProfileCompletion(
@@ -183,11 +186,14 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         ensureCsrfToken(false);
       }
     } catch {
+      if (seq !== authSeqRef.current) return;
       setUser(null);
       setRole(null);
       setNeedsProfileCompletion(false);
     } finally {
-      setLoading(false);
+      if (seq === authSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -197,6 +203,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
   useEffect(() => {
     const handleUnauthorized = () => {
+      authSeqRef.current++;
       clearCsrfTokenCache();
       setUser(null);
       setRole(null);
@@ -214,6 +221,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     if ("requires2FA" in data && data.requires2FA) {
       return data;
     }
+    authSeqRef.current++;
     const success = data as AuthSuccessResponse;
     const resolvedUser = (success.user || success.driver || success.admin || { role: success.role }) as AuthUser;
     setUser(resolvedUser);
@@ -228,6 +236,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     payload: Verify2FAPayload
   ): Promise<AuthSuccessResponse> => {
     const { data } = await api.post<AuthSuccessResponse>(endpoint, payload);
+    authSeqRef.current++;
     const resolvedUser = (data.user || data.driver || data.admin || { role: data.role }) as AuthUser;
     setUser(resolvedUser);
     setRole(data.role);
@@ -253,6 +262,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         ? { headers: { "Content-Type": "multipart/form-data" } }
         : undefined;
     const { data } = await api.put<CompleteProfileResponse>(endpoint, formData, config);
+    authSeqRef.current++;
     const updatedUser = (data.user || data.driver) as AuthUser | undefined;
     if (updatedUser) {
       setUser(updatedUser);
@@ -262,11 +272,13 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   };
 
   const logout = async (): Promise<void> => {
+    authSeqRef.current++;
     try {
       await api.post("/auth/logout");
     } catch {
       // Clear local auth state even if session already expired
     }
+    authSeqRef.current++;
     clearCsrfTokenCache();
     setUser(null);
     setRole(null);
