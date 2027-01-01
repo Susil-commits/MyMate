@@ -30,6 +30,11 @@ func HaversineKm(lat1, lon1, lat2, lon2 float64) float64 {
 	a := math.Sin(dLat/2)*math.Sin(dLat/2) +
 		math.Cos(lat1*(math.Pi/180.0))*math.Cos(lat2*(math.Pi/180.0))*
 			math.Sin(dLon/2)*math.Sin(dLon/2)
+	if a > 1 {
+		a = 1
+	} else if a < 0 {
+		a = 0
+	}
 	c := 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
 	return R * c
 }
@@ -66,14 +71,14 @@ func FindBestDrivers(userLat, userLng float64, limit int) []DriverCandidate {
 			AIWeightIdle:       1,
 		}
 	}
-	if config.DB == nil {
+	if config.DB == nil || limit <= 0 {
 		return []DriverCandidate{}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	var candidates []DriverCandidate
+	candidates := make([]DriverCandidate, 0)
 
 	// Tier 1: Sub-2ms Redis GEO spatial lookup
 	if config.RedisClient != nil {
@@ -184,13 +189,12 @@ func FindBestDrivers(userLat, userLng float64, limit int) []DriverCandidate {
 			var drivers []models.Driver
 			_ = cursor.All(ctx, &drivers)
 			for _, d := range drivers {
-				dLat := userLat
-				dLng := userLng
+				dist := 25.0 // Penalize drivers without recorded GPS coordinates instead of treating them as 0 km away
 				if len(d.Location.Coordinates) == 2 && (d.Location.Coordinates[0] != 0 || d.Location.Coordinates[1] != 0) {
-					dLng = d.Location.Coordinates[0]
-					dLat = d.Location.Coordinates[1]
+					dLng := d.Location.Coordinates[0]
+					dLat := d.Location.Coordinates[1]
+					dist = HaversineKm(userLat, userLng, dLat, dLng)
 				}
-				dist := HaversineKm(userLat, userLng, dLat, dLng)
 				ar, idle := computeDriverMetrics(d)
 				candidates = append(candidates, DriverCandidate{
 					DriverID:          d.ID.Hex(),

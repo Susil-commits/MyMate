@@ -19,6 +19,19 @@ func TestHaversineKm(t *testing.T) {
 	if distZero != 0.0 {
 		t.Errorf("Expected distance 0.0 for identical points, got %f", distZero)
 	}
+
+	// Antipodal points should remain finite (never NaN due to sqrt(1-a) rounding)
+	distAntipodal := services.HaversineKm(0, 0, 0, 180)
+	if math.IsNaN(distAntipodal) || math.IsInf(distAntipodal, 0) || distAntipodal <= 20000 {
+		t.Errorf("Expected finite antipodal distance > 20000 km, got %f", distAntipodal)
+	}
+}
+
+func TestFindBestDrivers_NonPositiveLimit(t *testing.T) {
+	got := services.FindBestDrivers(19.0760, 72.8777, -5)
+	if got == nil || len(got) != 0 {
+		t.Errorf("Expected empty non-nil slice for negative limit, got %#v", got)
+	}
 }
 
 func TestScoreDriver(t *testing.T) {

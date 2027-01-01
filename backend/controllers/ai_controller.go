@@ -92,7 +92,7 @@ func RecommendDrivers(c *gin.Context) {
 	}
 
 	// Try Gemini AI Ranking if configured and drivers found
-	if config.AppConfig.GeminiAPIKey != "" && len(drivers) > 0 {
+	if config.AppConfig != nil && config.AppConfig.GeminiAPIKey != "" && len(drivers) > 0 {
 		type driverSum struct {
 			ID      string   `json:"id"`
 			Rating  float64  `json:"rating"`
@@ -118,13 +118,15 @@ func RecommendDrivers(c *gin.Context) {
 			})
 		}
 
+		safeVType := utils.TruncateRunes(strings.ReplaceAll(strings.ReplaceAll(vehicleType, "\n", " "), `"`, ""), 80)
+		safeHType := utils.TruncateRunes(strings.ReplaceAll(strings.ReplaceAll(hireType, "\n", " "), `"`, ""), 40)
 		sumBytes, _ := json.Marshal(summaries)
 		prompt := fmt.Sprintf(`You are a smart matchmaking AI for MyMate, a premium driver booking platform.
 User needs: VehicleType="%s", HireType="%s".
 Available drivers (JSON): %s
 Rank the top 3 best-matching drivers. Prioritise: highest rating, most experience, closest distance, most reviews.
 Return ONLY a JSON array of the top 3 driver IDs in order. Example: ["id1","id2","id3"]. No markdown, no explanation.`,
-			vehicleType, hireType, string(sumBytes))
+			safeVType, safeHType, string(sumBytes))
 
 		contents := []map[string]interface{}{
 			{
@@ -265,6 +267,14 @@ func Chat(c *gin.Context) {
 
 // GET /api/v1/ai/heatmap
 func GetHeatmap(c *gin.Context) {
+	if config.DB == nil {
+		c.JSON(http.StatusOK, gin.H{
+			"heatPoints": [][3]float64{},
+			"source":     "empty",
+		})
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 

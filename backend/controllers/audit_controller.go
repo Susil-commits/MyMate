@@ -51,12 +51,21 @@ func GetAuditLogs(c *gin.Context) {
 	})
 }
 
+// Bounded semaphore to prevent unbounded goroutine growth if DB writes stall
+var auditSem = make(chan struct{}, 64)
+
 // Helper to log audit actions asynchronously
 func LogAudit(userOID *bson.ObjectID, userType, action string, details interface{}, ipAddress string) {
 	if config.DB == nil {
 		return
 	}
+	select {
+	case auditSem <- struct{}{}:
+	default:
+		return
+	}
 	go func() {
+		defer func() { <-auditSem }()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 

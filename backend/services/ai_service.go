@@ -38,7 +38,7 @@ type ChatHistoryItem struct {
 func SanitizeConversationHistory(history []ChatHistoryItem, currentMessage string) ([]map[string]interface{}, []ChatHistoryItem) {
 	var safe []ChatHistoryItem
 	for _, item := range history {
-		t := strings.TrimSpace(item.Text)
+		t := utils.TruncateRunes(strings.TrimSpace(item.Text), 1000)
 		if t == "" {
 			continue
 		}
@@ -103,7 +103,7 @@ func CallGeminiCascade(contents []map[string]interface{}, systemPrompt string) (
 	models := []string{"gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"}
 
 	for _, model := range models {
-		url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, apiKey)
+		url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent", model)
 
 		reqBody := map[string]interface{}{
 			"contents": contents,
@@ -113,7 +113,14 @@ func CallGeminiCascade(contents []map[string]interface{}, systemPrompt string) (
 		}
 
 		b, _ := json.Marshal(reqBody)
-		resp, err := sharedAIClient.Post(url, "application/json", bytes.NewBuffer(b))
+		req, err := http.NewRequest(http.MethodPost, url, bytes.NewBuffer(b))
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-goog-api-key", apiKey)
+
+		resp, err := sharedAIClient.Do(req)
 		if err != nil {
 			log.Printf("[Gemini Warning] Model %s request error: %v", model, err)
 			continue
@@ -162,7 +169,7 @@ func GetLocalPlatformResponse(query string) string {
 
 	// 3. Platform features
 	if strings.Contains(q, "surge") || strings.Contains(q, "peak hour") || strings.Contains(q, "night fare") {
-		return "⚡ **MyMate Surge Pricing Hours:**\n\nSurge pricing applies during high-demand windows:\n- **Morning Peak:** 8:00 AM – 10:00 AM\n- **Evening Peak:** 5:00 PM – 7:00 PM\n- **Late Night:** 12:00 AM – 5:00 AM\n\nFares are calculated dynamically based on real-time driver availability and demand."
+		return "⚡ **MyMate Surge Pricing Hours:**\n\nSurge pricing applies during high-demand windows:\n- **Morning Peak:** 8:00 AM – 10:00 AM\n- **Evening Peak:** 5:00 PM – 7:00 PM\n- **Late Night:** 11:00 PM – 5:00 AM\n\nFares are calculated dynamically based on real-time driver availability and demand."
 	}
 
 	if strings.Contains(q, "book") || strings.Contains(q, "how to use") || strings.Contains(q, "hire") || strings.Contains(q, "reserve") {

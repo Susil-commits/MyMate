@@ -49,7 +49,7 @@ func recalculateDriverRating(ctx context.Context, driverOID bson.ObjectID) {
 	}
 	defer cursor.Close(ctx)
 
-	avg := 5.0
+	avg := 0.0
 	count := 0
 	if cursor.Next(ctx) {
 		var res struct {
@@ -326,7 +326,7 @@ func UpdateReview(c *gin.Context) {
 
 	updateFields := bson.M{"updatedAt": time.Now()}
 	if req.Rating != nil {
-		if *req.Rating < 1 || *req.Rating > 5 {
+		if math.IsNaN(*req.Rating) || math.IsInf(*req.Rating, 0) || *req.Rating < 1 || *req.Rating > 5 {
 			c.JSON(http.StatusBadRequest, gin.H{"message": "Rating must be between 1 and 5"})
 			return
 		}
@@ -339,7 +339,10 @@ func UpdateReview(c *gin.Context) {
 		updateFields["comment"] = cleanComment
 	}
 
-	_, _ = config.GetCollection("reviews").UpdateOne(ctx, bson.M{"_id": reviewOID}, bson.M{"$set": updateFields})
+	if _, err := config.GetCollection("reviews").UpdateOne(ctx, bson.M{"_id": reviewOID}, bson.M{"$set": updateFields}); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to update review"})
+		return
+	}
 	recalculateDriverRating(ctx, review.Driver)
 
 	c.JSON(http.StatusOK, gin.H{"review": review})
@@ -375,7 +378,11 @@ func DeleteReview(c *gin.Context) {
 	}
 
 	delRes, delErr := config.GetCollection("reviews").DeleteOne(ctx, bson.M{"_id": reviewOID})
-	if delErr == nil && delRes.DeletedCount > 0 {
+	if delErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to delete review"})
+		return
+	}
+	if delRes.DeletedCount > 0 {
 		recalculateDriverRating(ctx, review.Driver)
 	}
 
