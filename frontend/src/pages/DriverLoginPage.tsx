@@ -147,8 +147,10 @@ export default function DriverLoginPage() {
             </label>
             <input
               type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
               value={twoFactorToken}
-              onChange={(e) => setTwoFactorToken(e.target.value)}
+              onChange={(e) => setTwoFactorToken(e.target.value.replace(/\D/g, "").slice(0, 6))}
               placeholder="000000"
               maxLength={6}
               autoFocus

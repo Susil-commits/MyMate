@@ -84,21 +84,28 @@ export default function DriverProfilePage() {
   const [messaging, setMessaging] = useState(false);
 
   useEffect(() => {
+    if (!id) return;
+    let active = true;
     const fetchData = async () => {
+      setLoading(true);
       try {
         const [driverRes, reviewsRes] = await Promise.all([
           api.get(`/drivers/${id}`),
           api.get(`/reviews/driver/${id}`),
         ]);
+        if (!active) return;
         setDriver(driverRes.data.driver);
         setReviews(reviewsRes.data.reviews || []);
       } catch {
-        toast.error("Failed to load driver profile");
+        if (active) toast.error("Failed to load driver profile");
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
-    if (id) fetchData();
+    fetchData();
+    return () => {
+      active = false;
+    };
   }, [id]);
 
   const handleBooking = async (e: React.FormEvent) => {
@@ -112,6 +119,11 @@ export default function DriverProfilePage() {
           ...bookingForm,
           startDate: bookingForm.startDate ? new Date(bookingForm.startDate).toISOString() : "",
           endDate: bookingForm.endDate ? new Date(bookingForm.endDate).toISOString() : "",
+          recurringPattern: bookingForm.isRecurring ? bookingForm.recurringPattern : "none",
+          recurringEndDate:
+            bookingForm.isRecurring && bookingForm.recurringEndDate
+              ? new Date(bookingForm.recurringEndDate).toISOString()
+              : "",
           promoCode: promoData?.code || bookingForm.promoCode,
         },
         { headers: { "Idempotency-Key": newIdempotencyKey() } }
@@ -216,7 +228,7 @@ export default function DriverProfilePage() {
     if (!bookingForm.startDate) return 1;
     const hour = new Date(bookingForm.startDate).getHours();
     if ((hour >= 8 && hour <= 10) || (hour >= 17 && hour <= 19)) return 1.5;
-    if (hour >= 23 || hour <= 5) return 1.25;
+    if (hour >= 23 || hour < 5) return 1.25;
     return 1;
   })();
 
@@ -495,7 +507,13 @@ export default function DriverProfilePage() {
               <input
                 type="checkbox"
                 checked={bookingForm.isRecurring}
-                onChange={(e) => setBookingForm({ ...bookingForm, isRecurring: e.target.checked })}
+                onChange={(e) =>
+                  setBookingForm({
+                    ...bookingForm,
+                    isRecurring: e.target.checked,
+                    ...(e.target.checked ? {} : { recurringPattern: "none", recurringEndDate: "" }),
+                  })
+                }
                 className="w-4 h-4 text-blue-600 rounded"
               />
               <span className="text-sm font-semibold text-slate-700 dark:text-slate-200">

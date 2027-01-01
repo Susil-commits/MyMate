@@ -250,6 +250,8 @@ export default function DriverProfileEdit() {
             label="Experience (years)"
             name="experienceYears"
             type="number"
+            min={0}
+            max={70}
             value={form.experienceYears}
             onChange={handleChange}
           />
@@ -257,6 +259,7 @@ export default function DriverProfileEdit() {
             label="Hourly Rate (₹)"
             name="hourlyRate"
             type="number"
+            min={0}
             value={form.hourlyRate}
             onChange={handleChange}
           />
@@ -264,6 +267,7 @@ export default function DriverProfileEdit() {
             label="Daily Rate (₹)"
             name="dailyRate"
             type="number"
+            min={0}
             value={form.dailyRate}
             onChange={handleChange}
           />
@@ -425,12 +429,20 @@ function Field({
   label,
   name,
   type = "text",
+  min,
+  max,
+  step,
+  required,
   value,
   onChange,
 }: {
   label: string;
   name: string;
   type?: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  required?: boolean;
   value: string | number;
   onChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
 }) {
@@ -442,6 +454,10 @@ function Field({
       <input
         type={type}
         name={name}
+        min={min}
+        max={max}
+        step={step}
+        required={required}
         value={value}
         onChange={onChange}
         className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white outline-none focus:border-emerald-500"

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, FormEvent } from "react";
+import React, { useState, useEffect, useRef, FormEvent } from "react";
 import {
   HiOfficeBuilding,
   HiReceiptTax,
@@ -91,12 +91,22 @@ interface ShiftRoster {
 
 const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
 
+const formatLocalDateInput = (date: Date): string => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+};
+
 export default function CorporateFleetPage(): React.ReactElement {
   const { user } = useAuth();
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [org, setOrg] = useState<Organization | null>(null);
   const [membersList, setMembersList] = useState<MemberProfile[]>([]);
   const [activeTab, setActiveTab] = useState<"overview" | "roster" | "shifts" | "invoices">("overview");
+  const invoiceSeqRef = useRef(0);
+  const shiftsSeqRef = useRef(0);
 
   // Shifts state
   const [shifts, setShifts] = useState<ShiftRoster[]>([]);
@@ -107,8 +117,8 @@ export default function CorporateFleetPage(): React.ReactElement {
     driverId: "",
     title: "Executive Daily Chauffeur",
     costCenter: "Executive",
-    startDate: new Date().toISOString().slice(0, 10),
-    endDate: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+    startDate: formatLocalDateInput(new Date()),
+    endDate: formatLocalDateInput(new Date(Date.now() + 7 * 86400000)),
     dailyStartTime: "09:00",
     dailyEndTime: "18:00",
     daysOfWeek: ["Mon", "Tue", "Wed", "Thu", "Fri"],
@@ -145,6 +155,7 @@ export default function CorporateFleetPage(): React.ReactElement {
 
   const fetchOrganization = async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const { data } = await api.get("/corporate/organization");
       if (data && data.organization) {
@@ -154,9 +165,14 @@ export default function CorporateFleetPage(): React.ReactElement {
         setOrg(null);
         setMembersList([]);
       }
-    } catch (err: unknown) {
-      // 404 indicates user has no registered corporate account yet
-      setOrg(null);
+    } catch (err: any) {
+      // Only 404 indicates user has no registered corporate account yet
+      if (err?.response?.status === 404) {
+        setOrg(null);
+        setMembersList([]);
+      } else {
+        setLoadError(err?.response?.data?.message || "Failed to load corporate account. Please retry.");
+      }
     } finally {
       setLoading(false);
     }
@@ -180,6 +196,12 @@ export default function CorporateFleetPage(): React.ReactElement {
       return;
     }
 
+    const parsedBudget = parseFloat(regForm.monthlyBudget);
+    if (regForm.monthlyBudget !== "" && (!Number.isFinite(parsedBudget) || parsedBudget < 0)) {
+      toast.error("Monthly budget must be a valid non-negative amount");
+      return;
+    }
+
     setRegistering(true);
     try {
       const payload = {
@@ -188,7 +210,7 @@ export default function CorporateFleetPage(): React.ReactElement {
         billingEmail: regForm.billingEmail.trim().toLowerCase(),
         phone: regForm.phone.trim(),
         address: regForm.address.trim(),
-        monthlyBudget: parseFloat(regForm.monthlyBudget) || 0,
+        monthlyBudget: Number.isFinite(parsedBudget) ? parsedBudget : 0,
         costCenters: regForm.costCenters,
       };
 
@@ -196,11 +218,7 @@ export default function CorporateFleetPage(): React.ReactElement {
         headers: { "Idempotency-Key": newIdempotencyKey() },
       });
       toast.success(data.message || "Corporate organization registered successfully!");
-      if (data.organization) {
-        setOrg(data.organization);
-      } else {
-        await fetchOrganization();
-      }
+      await fetchOrganization();
     } catch (err: any) {
       const msg = err.response?.data?.message || "Failed to register corporate account";
       toast.error(msg);
@@ -253,15 +271,24 @@ export default function CorporateFleetPage(): React.ReactElement {
   };
 
   const handleFetchInvoice = async () => {
+    const seq = ++invoiceSeqRef.current;
     setLoadingInvoice(true);
     try {
-      const { data } = await api.get(`/corporate/organization/invoice?month=${selectedMonth}`);
-      setInvoice(data);
+      const { data } = await api.get(
+        `/corporate/organization/invoice?month=${encodeURIComponent(selectedMonth)}`
+      );
+      if (seq === invoiceSeqRef.current) {
+        setInvoice(data);
+      }
     } catch (err: any) {
-      const msg = err.response?.data?.message || "Failed to load tax invoice";
-      toast.error(msg);
+      if (seq === invoiceSeqRef.current) {
+        const msg = err.response?.data?.message || "Failed to load tax invoice";
+        toast.error(msg);
+      }
     } finally {
-      setLoadingInvoice(false);
+      if (seq === invoiceSeqRef.current) {
+        setLoadingInvoice(false);
+      }
     }
   };
 
@@ -269,6 +296,7 @@ export default function CorporateFleetPage(): React.ReactElement {
     if (org && activeTab === "invoices") {
       handleFetchInvoice();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [org, activeTab, selectedMonth]);
 
   const handlePrint = () => {
@@ -276,14 +304,21 @@ export default function CorporateFleetPage(): React.ReactElement {
   };
 
   const fetchShifts = async () => {
+    const seq = ++shiftsSeqRef.current;
     setLoadingShifts(true);
     try {
       const { data } = await api.get("/corporate/organization/shifts");
-      setShifts(data.shifts || []);
+      if (seq === shiftsSeqRef.current) {
+        setShifts(data.shifts || []);
+      }
     } catch (err: any) {
-      console.error("Failed to load shifts:", err);
+      if (seq === shiftsSeqRef.current) {
+        console.error("Failed to load shifts:", err);
+      }
     } finally {
-      setLoadingShifts(false);
+      if (seq === shiftsSeqRef.current) {
+        setLoadingShifts(false);
+      }
     }
   };
 
@@ -345,6 +380,24 @@ export default function CorporateFleetPage(): React.ReactElement {
       <div className="flex flex-col items-center justify-center min-h-[50vh] gap-3">
         <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-blue-600"></div>
         <p className="text-sm text-gray-500 dark:text-gray-400">Loading corporate profile...</p>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="max-w-xl mx-auto py-16 text-center space-y-4">
+        <BackButton to="/profile" label="Back to Profile" />
+        <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 rounded-2xl p-6 space-y-3">
+          <p className="text-sm font-semibold text-rose-800 dark:text-rose-200">{loadError}</p>
+          <button
+            type="button"
+            onClick={fetchOrganization}
+            className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
       </div>
     );
   }
@@ -920,7 +973,7 @@ export default function CorporateFleetPage(): React.ReactElement {
                         />
                       ) : (
                         <div className="w-11 h-11 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 text-white font-bold flex items-center justify-center text-sm">
-                          {s.driverName.charAt(0)}
+                          {(s.driverName || "D").charAt(0)}
                         </div>
                       )}
                       <div>

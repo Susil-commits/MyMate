@@ -102,6 +102,7 @@ export default function AdminDashboard() {
   const [metrics, setMetrics] = useState<AdminMetrics | null>(null);
   const [pendingDrivers, setPendingDrivers] = useState<PendingDriver[]>([]);
   const [recentBookings, setRecentBookings] = useState<RecentBooking[]>([]);
+  const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -133,6 +134,8 @@ export default function AdminDashboard() {
   }, []);
 
   const handleVerify = async (driverId: string, status: "approved" | "rejected") => {
+    if (verifyingId) return;
+    setVerifyingId(driverId);
     try {
       await api.put(`/admin/drivers/${driverId}/verify`, { status });
       setPendingDrivers((prev) => prev.filter((d) => d._id !== driverId));
@@ -140,6 +143,8 @@ export default function AdminDashboard() {
       toast.success(`Driver ${status}`);
     } catch {
       toast.error("Failed to update KYC decision");
+    } finally {
+      setVerifyingId(null);
     }
   };
 
@@ -406,15 +411,17 @@ export default function AdminDashboard() {
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
+                    disabled={verifyingId === d._id}
                     onClick={() => handleVerify(d._id, "approved")}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
                   >
                     <HiCheck className="w-3.5 h-3.5" /> Approve
                   </button>
                   <button
                     type="button"
+                    disabled={verifyingId === d._id}
                     onClick={() => handleVerify(d._id, "rejected")}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
                   >
                     <HiX className="w-3.5 h-3.5" /> Reject
                   </button>
@@ -447,7 +454,7 @@ export default function AdminDashboard() {
                   <p className="font-semibold text-slate-900 dark:text-white">
                     {b.user?.name || "Customer"} → {b.driver?.name || "Chauffeur"}
                   </p>
-                  <p className="font-mono text-xs text-slate-400">#{b._id.slice(-8)}</p>
+                  <p className="font-mono text-xs text-slate-400">#{(b._id || "").slice(-8)}</p>
                 </div>
                 <div className="flex items-center gap-3">
                   <span className="font-bold text-slate-900 dark:text-white tabular-nums">
