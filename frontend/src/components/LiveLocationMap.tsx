@@ -28,13 +28,13 @@ const customDriverIcon = L.divIcon({
   popupAnchor: [0, -18],
 });
 
-function MapAutoPan({ position }: { position: [number, number] }) {
+function MapAutoPan({ position, shouldPan }: { position: [number, number]; shouldPan: boolean }) {
   const map = useMap();
   useEffect(() => {
-    if (position) {
+    if (shouldPan && position) {
       map.panTo(position, { animate: true });
     }
-  }, [position, map]);
+  }, [position, shouldPan, map]);
   return null;
 }
 
@@ -50,19 +50,37 @@ export default function LiveLocationMap({
   initialLng,
 }: LiveLocationMapProps) {
   const { socket, isConnected } = useSocket() || {};
-  const initialCoord: [number, number] =
-    initialLat && initialLng ? [initialLat, initialLng] : [20.5937, 78.9629];
+  const hasValidInitial =
+    typeof initialLat === "number" &&
+    typeof initialLng === "number" &&
+    Number.isFinite(initialLat) &&
+    Number.isFinite(initialLng);
+  const initialCoord: [number, number] = hasValidInitial
+    ? [initialLat, initialLng]
+    : [20.5937, 78.9629];
 
   const [driverLocation, setDriverLocation] = useState<[number, number]>(initialCoord);
   const [targetLocation, setTargetLocation] = useState<[number, number]>(initialCoord);
   const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(() => Date.now());
   const markerRef = useRef<L.Marker | null>(null);
   const rafRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 5000);
-    return () => clearInterval(timer);
+    const tick = () => {
+      if (!document.hidden) {
+        setNow(Date.now());
+      }
+    };
+    const timer = setInterval(tick, 5000);
+    const onVisibility = () => {
+      if (!document.hidden) setNow(Date.now());
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
 
   const isLive = Boolean(isConnected && lastUpdate && now - lastUpdate.getTime() < 30000);
@@ -77,7 +95,16 @@ export default function LiveLocationMap({
       lng: number;
       timestamp?: string | number;
     }) => {
-      if (typeof data?.lat === "number" && typeof data?.lng === "number") {
+      if (
+        typeof data?.lat === "number" &&
+        typeof data?.lng === "number" &&
+        Number.isFinite(data.lat) &&
+        Number.isFinite(data.lng) &&
+        data.lat >= -90 &&
+        data.lat <= 90 &&
+        data.lng >= -180 &&
+        data.lng <= 180
+      ) {
         setTargetLocation([data.lat, data.lng]);
         setLastUpdate(data.timestamp ? new Date(data.timestamp) : new Date());
       }
@@ -149,7 +176,7 @@ export default function LiveLocationMap({
             </div>
           </Popup>
         </Marker>
-        <MapAutoPan position={driverLocation} />
+        <MapAutoPan position={driverLocation} shouldPan={Boolean(lastUpdate)} />
       </MapContainer>
 
       <div

@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { MapContainer, TileLayer, Marker, useMapEvents } from "react-leaflet";
 import "../leaflet-setup.js";
 import axios from "axios";
+import toast from "react-hot-toast";
 
 export interface LatLng {
   lat: number;
@@ -11,19 +12,24 @@ export interface LatLng {
 interface LocationMarkerProps {
   position: [number, number] | null;
   setPosition: (pos: [number, number]) => void;
-  setAddress: (addr: string) => void;
+  setAddressAndNotify: (addr: string) => void;
   onCoordinatesChange?: (coords: LatLng | null) => void;
+  reverseSeqRef: React.MutableRefObject<number>;
+  mountedRef: React.MutableRefObject<boolean>;
 }
 
 function LocationMarker({
   position,
   setPosition,
-  setAddress,
+  setAddressAndNotify,
   onCoordinatesChange,
+  reverseSeqRef,
+  mountedRef,
 }: LocationMarkerProps) {
   const map = useMapEvents({
     click(e: any) {
       const { lat, lng } = e.latlng;
+      const seq = ++reverseSeqRef.current;
       setPosition([lat, lng]);
       onCoordinatesChange?.({ lat, lng });
 
@@ -32,8 +38,8 @@ function LocationMarker({
           `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`
         )
         .then((res) => {
-          if (res.data?.display_name) {
-            setAddress(res.data.display_name);
+          if (mountedRef.current && seq === reverseSeqRef.current && res.data?.display_name) {
+            setAddressAndNotify(res.data.display_name);
           }
         })
         .catch(() => {});
@@ -65,6 +71,15 @@ export default function MapSelector({
   const [position, setPosition] = useState<[number, number] | null>(null);
   const [address, setAddress] = useState(value || "");
   const initialGeocodedRef = useRef(false);
+  const reverseSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (value !== undefined && value !== address) {
@@ -73,12 +88,10 @@ export default function MapSelector({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value]);
 
-  useEffect(() => {
-    if (address !== value) {
-      onChange(address);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [address]);
+  const setAddressAndNotify = (nextAddress: string) => {
+    setAddress(nextAddress);
+    onChange(nextAddress);
+  };
 
   useEffect(() => {
     if (initialGeocodedRef.current || !value || position) return;
@@ -86,9 +99,10 @@ export default function MapSelector({
     axios
       .get(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(value)}`)
       .then((res) => {
-        if (res.data && res.data.length > 0) {
-          const lat = parseFloat(res.data[0].lat);
-          const lng = parseFloat(res.data[0].lon);
+        if (!mountedRef.current || !res.data || res.data.length === 0) return;
+        const lat = parseFloat(res.data[0].lat);
+        const lng = parseFloat(res.data[0].lon);
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
           setPosition([lat, lng]);
           onCoordinatesChange?.({ lat, lng });
         }
@@ -107,8 +121,11 @@ export default function MapSelector({
           type="text"
           value={address}
           onChange={(e) => {
-            setAddress(e.target.value);
-            onChange(e.target.value);
+            reverseSeqRef.current++;
+            const next = e.target.value;
+            setAddress(next);
+            onChange(next);
+            onCoordinatesChange?.(null);
           }}
           className="flex-1 px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none"
           placeholder="Enter address or tap map pin"
@@ -116,9 +133,15 @@ export default function MapSelector({
         <button
           type="button"
           onClick={() => {
-            if (navigator.geolocation) {
-              navigator.geolocation.getCurrentPosition((pos) => {
+            if (!navigator.geolocation) {
+              toast.error("Geolocation is not supported in this browser");
+              return;
+            }
+            navigator.geolocation.getCurrentPosition(
+              (pos) => {
+                if (!mountedRef.current) return;
                 const { latitude, longitude } = pos.coords;
+                const seq = ++reverseSeqRef.current;
                 setPosition([latitude, longitude]);
                 onCoordinatesChange?.({ lat: latitude, lng: longitude });
                 axios
@@ -126,13 +149,19 @@ export default function MapSelector({
                     `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}&zoom=18&addressdetails=1`
                   )
                   .then((res) => {
-                    if (res.data?.display_name) {
-                      setAddress(res.data.display_name);
+                    if (mountedRef.current && seq === reverseSeqRef.current && res.data?.display_name) {
+                      setAddressAndNotify(res.data.display_name);
                     }
                   })
                   .catch(() => {});
-              });
-            }
+              },
+              () => {
+                if (mountedRef.current) {
+                  toast.error("Location permission denied or unavailable");
+                }
+              },
+              { enableHighAccuracy: true, timeout: 8000 }
+            );
           }}
           className="px-3.5 py-2 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold transition-colors cursor-pointer shrink-0"
         >
@@ -153,8 +182,10 @@ export default function MapSelector({
           <LocationMarker
             position={position}
             setPosition={setPosition}
-            setAddress={setAddress}
+            setAddressAndNotify={setAddressAndNotify}
             onCoordinatesChange={onCoordinatesChange}
+            reverseSeqRef={reverseSeqRef}
+            mountedRef={mountedRef}
           />
         </MapContainer>
       </div>

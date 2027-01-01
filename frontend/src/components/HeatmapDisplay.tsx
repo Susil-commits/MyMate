@@ -13,9 +13,15 @@ function HeatmapLayer({ points }: HeatmapLayerProps) {
   const [heatLoaded, setHeatLoaded] = useState(false);
 
   useEffect(() => {
-    import("leaflet.heat").then(() => {
-      setHeatLoaded(true);
-    });
+    let active = true;
+    import("leaflet.heat")
+      .then(() => {
+        if (active) setHeatLoaded(true);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {

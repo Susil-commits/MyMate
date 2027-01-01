@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { MapContainer, TileLayer, Marker, Popup, Circle, useMap } from "react-leaflet";
 import L from "../leaflet-setup.js";
 import { Link } from "react-router-dom";
@@ -118,30 +118,46 @@ export default function DriverRadarMap({ onSelectDriver }: DriverRadarMapProps) 
   const [drivers, setDrivers] = useState<RadarDriver[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [selectedDriver, setSelectedDriver] = useState<RadarDriver | null>(null);
+  const mountedRef = useRef(true);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
 
   // Request browser geolocation dynamically
-  const detectLocation = () => {
+  const detectLocation = useCallback(() => {
     if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
+          if (!mountedRef.current) return;
           setCenter([pos.coords.latitude, pos.coords.longitude]);
           setHasUserLocation(true);
         },
         () => {
+          if (!mountedRef.current) return;
           // If user denies permission, keep current coordinates
           setHasUserLocation(false);
         },
         { enableHighAccuracy: true, timeout: 8000 }
       );
     }
-  };
+  }, []);
 
   useEffect(() => {
     detectLocation();
-  }, []);
+  }, [detectLocation]);
 
   // Fetch nearby drivers from real-time spatial radar API
-  const fetchRadarDrivers = async () => {
+  const fetchRadarDrivers = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setLoading(true);
     try {
       const params = new URLSearchParams({
@@ -153,18 +169,27 @@ export default function DriverRadarMap({ onSelectDriver }: DriverRadarMapProps) 
         params.append("vehicleType", vehicleFilter);
       }
 
-      const { data } = await api.get(`/drivers/radar?${params.toString()}`);
-      setDrivers(data.drivers || []);
-    } catch (err) {
+      const { data } = await api.get(`/drivers/radar?${params.toString()}`, {
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted && mountedRef.current) {
+        setDrivers(data.drivers || []);
+      }
+    } catch (err: any) {
+      if (err?.code === "ERR_CANCELED" || err?.name === "CanceledError" || err?.name === "AbortError") {
+        return;
+      }
       console.error("Failed to load driver radar:", err);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted && mountedRef.current) {
+        setLoading(false);
+      }
     }
-  };
+  }, [center, radiusKm, vehicleFilter]);
 
   useEffect(() => {
     fetchRadarDrivers();
-  }, [center, radiusKm, vehicleFilter]);
+  }, [fetchRadarDrivers]);
 
   // Real-time WebSocket location tracking updates
   useEffect(() => {
@@ -174,14 +199,26 @@ export default function DriverRadarMap({ onSelectDriver }: DriverRadarMapProps) 
 
     const handleLocationUpdate = (payload: any) => {
       if (!payload || !payload.driverId) return;
+      const lat = payload.lat;
+      const lng = payload.lng;
+      const validCoord =
+        typeof lat === "number" &&
+        typeof lng === "number" &&
+        Number.isFinite(lat) &&
+        Number.isFinite(lng) &&
+        lat >= -90 &&
+        lat <= 90 &&
+        lng >= -180 &&
+        lng <= 180;
+      if (!validCoord) return;
 
       setDrivers((prev) =>
         prev.map((d) => {
-          if (d.id === payload.driverId && payload.lat && payload.lng) {
+          if (d.id === payload.driverId) {
             return {
               ...d,
-              lat: payload.lat,
-              lng: payload.lng,
+              lat,
+              lng,
               status: "online",
             };
           }
@@ -303,7 +340,7 @@ export default function DriverRadarMap({ onSelectDriver }: DriverRadarMapProps) 
 
           {/* Active Drivers Markers */}
           {drivers.map((d) => {
-            if (!d.lat || !d.lng) return null;
+            if (!Number.isFinite(d.lat) || !Number.isFinite(d.lng)) return null;
             return (
               <Marker
                 key={d.id}
@@ -317,7 +354,7 @@ export default function DriverRadarMap({ onSelectDriver }: DriverRadarMapProps) 
                   <div className="text-xs p-1.5 space-y-2 min-w-[200px]">
                     <div className="flex items-center gap-2">
                       <div className="w-8 h-8 rounded-full bg-blue-600 text-white font-bold flex items-center justify-center text-xs">
-                        {d.name.charAt(0)}
+                        {(d.name || "D").charAt(0)}
                       </div>
                       <div>
                         <h4 className="font-bold text-gray-900 text-sm">{d.name}</h4>
@@ -373,7 +410,7 @@ export default function DriverRadarMap({ onSelectDriver }: DriverRadarMapProps) 
             <div className="flex items-start justify-between">
               <div className="flex items-center gap-3">
                 <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 text-white font-bold text-lg flex items-center justify-center">
-                  {selectedDriver.name.charAt(0)}
+                  {(selectedDriver.name || "D").charAt(0)}
                 </div>
                 <div>
                   <h4 className="font-bold text-gray-900 dark:text-white text-base">

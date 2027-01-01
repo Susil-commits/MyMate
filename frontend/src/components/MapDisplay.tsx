@@ -20,9 +20,15 @@ const RoutingMachine = ({ start, end, stops = [] }: RoutingMachineProps) => {
   const [routingLoaded, setRoutingLoaded] = useState(false);
 
   useEffect(() => {
-    import("leaflet-routing-machine").then(() => {
-      setRoutingLoaded(true);
-    });
+    let active = true;
+    import("leaflet-routing-machine")
+      .then(() => {
+        if (active) setRoutingLoaded(true);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -70,6 +76,19 @@ interface MapDisplayProps {
   stops?: string[];
 }
 
+const isValidLatLng = (coord?: { lat: number; lng: number } | null): coord is { lat: number; lng: number } =>
+  Boolean(
+    coord &&
+      typeof coord.lat === "number" &&
+      typeof coord.lng === "number" &&
+      Number.isFinite(coord.lat) &&
+      Number.isFinite(coord.lng) &&
+      coord.lat >= -90 &&
+      coord.lat <= 90 &&
+      coord.lng >= -180 &&
+      coord.lng <= 180
+  );
+
 export default function MapDisplay({
   pickupLocation,
   dropLocation,
@@ -78,17 +97,17 @@ export default function MapDisplay({
   stops = [],
 }: MapDisplayProps) {
   const [pickupCoords, setPickupCoords] = useState<[number, number] | null>(
-    pickupCoordinates?.lat && pickupCoordinates?.lng
+    isValidLatLng(pickupCoordinates)
       ? [pickupCoordinates.lat, pickupCoordinates.lng]
       : null
   );
   const [dropCoords, setDropCoords] = useState<[number, number] | null>(
-    dropCoordinates?.lat && dropCoordinates?.lng
+    isValidLatLng(dropCoordinates)
       ? [dropCoordinates.lat, dropCoordinates.lng]
       : null
   );
   const [stopsCoords, setStopsCoords] = useState<StopCoord[]>([]);
-  const [loading, setLoading] = useState(!pickupCoordinates?.lat);
+  const [loading, setLoading] = useState(!isValidLatLng(pickupCoordinates));
 
   const stopsKey = JSON.stringify(stops || []);
 
@@ -102,7 +121,7 @@ export default function MapDisplay({
       if (coordMatch) {
         const lat = parseFloat(coordMatch[1]);
         const lng = parseFloat(coordMatch[2]);
-        if (!isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+        if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
           return [lat, lng];
         }
       }
@@ -113,7 +132,11 @@ export default function MapDisplay({
         );
         const data = await response.json();
         if (data && data.length > 0) {
-          return [parseFloat(data[0].lat), parseFloat(data[0].lon)];
+          const lat = parseFloat(data[0].lat);
+          const lng = parseFloat(data[0].lon);
+          if (Number.isFinite(lat) && Number.isFinite(lng)) {
+            return [lat, lng];
+          }
         }
       } catch {
         // Ignore network error
@@ -124,7 +147,7 @@ export default function MapDisplay({
     const fetchCoords = async () => {
       setLoading(true);
       try {
-        if (pickupCoordinates?.lat && pickupCoordinates?.lng) {
+        if (isValidLatLng(pickupCoordinates)) {
           if (active) setPickupCoords([pickupCoordinates.lat, pickupCoordinates.lng]);
         } else if (pickupLocation) {
           const coords = await geocode(pickupLocation);
@@ -133,17 +156,20 @@ export default function MapDisplay({
 
         const resolvedStops: StopCoord[] = [];
         for (const stop of parsedStops) {
+          if (!active) return;
           await new Promise((resolve) => setTimeout(resolve, 750));
+          if (!active) return;
           const coords = await geocode(stop);
           if (coords) resolvedStops.push({ lat: coords[0], lng: coords[1], address: stop });
         }
         if (active) setStopsCoords(resolvedStops);
 
-        if (dropCoordinates?.lat && dropCoordinates?.lng) {
+        if (isValidLatLng(dropCoordinates)) {
           if (active) setDropCoords([dropCoordinates.lat, dropCoordinates.lng]);
         } else if (dropLocation) {
-          if (!pickupCoordinates?.lat) {
+          if (!isValidLatLng(pickupCoordinates)) {
             await new Promise((resolve) => setTimeout(resolve, 750));
+            if (!active) return;
           }
           const coords = await geocode(dropLocation);
           if (active && coords) setDropCoords(coords);

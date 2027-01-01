@@ -54,21 +54,22 @@ export default function DriverQuickViewModal({ driverId, onClose }: DriverQuickV
 
   useEffect(() => {
     if (!driverId) return;
+    let active = true;
     const fetchData = async () => {
       setLoading(true);
       try {
-        const [driverRes] = await Promise.all([
-          api.get(`/drivers/${driverId}`),
-          api.get(`/reviews/driver/${driverId}`),
-        ]);
-        setDriver(driverRes.data.driver);
+        const driverRes = await api.get(`/drivers/${driverId}`);
+        if (active) setDriver(driverRes.data.driver);
       } catch {
-        toast.error("Failed to load driver profile");
+        if (active) toast.error("Failed to load driver profile");
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
     fetchData();
+    return () => {
+      active = false;
+    };
   }, [driverId]);
 
   useEffect(() => {
@@ -184,7 +185,7 @@ export default function DriverQuickViewModal({ driverId, onClose }: DriverQuickV
             <div className="px-6 sm:px-10 -mt-14">
               <div className="flex flex-col sm:flex-row sm:items-end gap-6">
                 <div className="w-32 h-32 rounded-2xl bg-white dark:bg-gray-800 shadow-xl border-4 border-white dark:border-gray-800 flex items-center justify-center text-5xl font-extrabold text-blue-600 dark:text-blue-400 shrink-0">
-                  {driver.name.charAt(0)}
+                  {(driver.name || "D").charAt(0)}
                 </div>
                 
                 <div className="flex-1 pb-2">

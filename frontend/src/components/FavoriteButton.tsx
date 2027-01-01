@@ -20,14 +20,16 @@ export default function FavoriteButton({ driverId, variant = "icon" }: FavoriteB
   useEffect(() => {
     if (!user) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
+      setFav(false);
       setLoading(false);
       return;
     }
     let active = true;
+    setLoading(true);
     api
       .get(`/favorites/check/${driverId}`)
       .then(({ data }) => {
-        if (active) setFav(data.isFavorited);
+        if (active) setFav(Boolean(data.isFavorited));
       })
       .catch(() => {})
       .finally(() => {
@@ -36,7 +38,6 @@ export default function FavoriteButton({ driverId, variant = "icon" }: FavoriteB
     return () => {
       active = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [driverId, user]);
 
   const toggle = async (e: MouseEvent<HTMLButtonElement>) => {
@@ -71,10 +72,10 @@ export default function FavoriteButton({ driverId, variant = "icon" }: FavoriteB
       <button
         onClick={toggle}
         disabled={toggling || loading}
-        className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold border transition-all duration-200 disabled:opacity-50 ${
+        className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold border transition-all duration-200 disabled:opacity-50 cursor-pointer ${
           fav
-            ? "bg-red-50 border-red-200 text-red-600 hover:bg-red-100"
-            : "bg-white border-gray-200 text-gray-600 hover:bg-gray-50"
+            ? "bg-red-50 border-red-200 text-red-600 hover:bg-red-100 dark:bg-red-950/50 dark:border-red-800/60 dark:text-red-400"
+            : "bg-white border-gray-200 text-gray-600 hover:bg-gray-50 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-700"
         }`}
       >
         {fav ? <FaHeart className="w-4 h-4" /> : <FaRegHeart className="w-4 h-4" />}
@@ -88,7 +89,7 @@ export default function FavoriteButton({ driverId, variant = "icon" }: FavoriteB
       onClick={toggle}
       disabled={toggling || loading}
       aria-label={fav ? "Remove from favorites" : "Add to favorites"}
-      className="p-2.5 rounded-xl border border-gray-200 bg-white transition-all duration-200 hover:bg-gray-50 disabled:opacity-50"
+      className="p-2.5 rounded-xl border border-gray-200 bg-white dark:bg-slate-800 dark:border-slate-700 transition-all duration-200 hover:bg-gray-50 dark:hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
     >
       {fav ? (
         <FaHeart className="w-5 h-5 text-red-500" />
